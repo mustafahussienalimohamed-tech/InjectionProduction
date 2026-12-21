@@ -1,0 +1,36 @@
+name: build
+on: [push, pull_request]
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 8.0.x }
+      - run: dotnet build server/Server.csproj -c Release
+      - name: End-to-end tests
+        run: |
+          cd server
+          HR_ADMIN_PASSWORD='AdminPassw0rd!!' DataDir=$RUNNER_TEMP/data LoginPerMinute=1000 dotnet bin/Release/net8.0/InjectionServer.dll --urls http://127.0.0.1:5077 &
+          sleep 5
+          ADMIN_PW='AdminPassw0rd!!' python3 ../tests/e2e.py
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 8.0.x }
+      - run: dotnet publish server/Server.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o windows/publish
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-server, path: windows/publish }
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.7 }
+      - run: gradle -p android assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: android-debug-apk, path: android/app/build/outputs/apk/debug/*.apk }
