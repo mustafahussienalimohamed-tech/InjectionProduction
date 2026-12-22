@@ -8,6 +8,27 @@ static class Program
 {
     public const int Port = 5000;
 
+    // Creates a Desktop shortcut on first run (and repairs it if the program folder was moved). Never blocks startup.
+    static void EnsureShortcut()
+    {
+        try
+        {
+            var link = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "إنتاج الحقن.lnk");
+            var exe = Environment.ProcessPath!;
+            var shell = Type.GetTypeFromProgID("WScript.Shell");
+            if (shell is null) return;
+            dynamic sh = Activator.CreateInstance(shell)!;
+            if (File.Exists(link) && (string)sh.CreateShortcut(link).TargetPath == exe) return;
+            var sc = sh.CreateShortcut(link);
+            sc.TargetPath = exe;
+            sc.WorkingDirectory = Path.GetDirectoryName(exe);
+            sc.IconLocation = exe + ",0";
+            sc.Description = "إدارة إنتاج ماكينات الحقن";
+            sc.Save();
+        }
+        catch { }
+    }
+
     [STAThread]
     static void Main()
     {
@@ -18,6 +39,7 @@ static class Program
             MessageBox.Show("البرنامج يعمل بالفعل.", "إنتاج الحقن", MessageBoxButtons.OK, MessageBoxIcon.Information, MessageBoxDefaultButton.Button1, MessageBoxOptions.RtlReading | MessageBoxOptions.RightAlign);
             return;
         }
+        EnsureShortcut();
         try { Application.Run(new MainForm()); }
         catch (Exception e)
         {
