@@ -3,7 +3,7 @@ const ROLES = ['مدير النظام', 'مشرف التسجيل', 'أسطى ا�
 const SHIFTS = ['الأولى', 'الثانية', 'الثالثة'];
 const ACTIONS = { created: 'إنشاء', edited: 'تعديل', voided: 'إلغاء', approved: 'اعتماد', returned: 'إرجاع', proposed: 'طلب تعديل', 'proposal-accepted': 'قبول التعديل', 'proposal-rejected': 'رفض التعديل', paid: 'صرف', distributed: 'إثبات توزيع', imported: 'استيراد', 'user-saved': 'حفظ مستخدم', 'prices-changed': 'تغيير الأسعار', 'password-changed': 'تغيير كلمة المرور', 'admin-created': 'إنشاء المدير' };
 const $ = id => document.getElementById(id);
-let me = null, entries = [], page = 'dashboard', editing = null;
+let me = null, catalog = { departments: [], machines: [] }, entries = [], page = 'dashboard', editing = null;
 
 // DOM builder: text is always inserted as text nodes, never as HTML.
 function el(tag, props = {}, ...kids) {
@@ -26,7 +26,25 @@ function weekStart(value) { // weeks run Wednesday..Tuesday, paid on Thursday
   return iso(d);
 }
 const addDays = (value, n) => { const d = new Date(value + 'T12:00:00'); d.setDate(d.getDate() + n); return iso(d); };
-const myMachines = () => [1, 2, 3, 4, 5].filter(m => !me.machines.length || me.machines.includes(m));
+const mach = id => catalog.machines.find(m => m.id === id);
+const deptOf = id => catalog.departments.find(d => d.id === mach(id)?.department);
+const mname = id => mach(id) ? `${deptOf(id)?.name ?? ''} — ${mach(id).name}` : 'ماكينة ' + id;
+const unit = id => deptOf(id)?.unit ?? 'جوز';
+const visible = m => !me.machines.length || me.machines.includes(m.id);
+const usable = m => m.active && catalog.departments.find(d => d.id === m.department)?.active;
+// Machines the user can record on, and machines to show in reports (also stopped ones that have entries).
+const myMachines = () => catalog.machines.filter(m => visible(m) && usable(m)).map(m => m.id);
+const seenMachines = () => catalog.machines.filter(m => visible(m) && (usable(m) || entries.some(e => e.machine === m.id))).map(m => m.id);
+function machineSelect(ids, value, all) {
+  const s = el('select');
+  if (all) s.append(el('option', { value: 0 }, all));
+  for (const d of catalog.departments) {
+    const group = ids.filter(id => mach(id)?.department === d.id);
+    if (group.length) s.append(el('optgroup', { label: d.name }, group.map(id => el('option', { value: id }, mach(id).name))));
+  }
+  if (value !== undefined) s.value = value;
+  return s;
+}
 const sum = (list, f) => list.reduce((s, x) => s + f(x), 0);
 const live = () => entries.filter(e => !e.void);
 
@@ -65,7 +83,7 @@ async function askReason(title, required = true) {
   return await ask(title, field(required ? 'السبب' : 'ملاحظة (اختياري)', t)) ? t.value : null;
 }
 
-async function reload() { entries = await api('entries'); render(); }
+async function reload() { [entries, catalog] = await Promise.all([api('entries'), api('catalog')]); render(); }
 const act = (path, body, message) => run(async () => { await api(path, body); await reload(); }, message);
 
 function render() {
@@ -90,17 +108,20 @@ const needsMe = e => !e.void && (e.stage === me.role || (me.role === 5 && e.stag
 function dashboard() {
   const from = weekStart(today()), week = live().filter(e => e.date >= from && e.date <= addDays(from, 6));
   const stat = (title, value, target) => el('section', { class: 'stat', onclick: () => go(target) }, title, el('b', {}, value));
-  const max = Math.max(1, ...myMachines().map(m => sum(week.filter(e => e.machine === m), e => e.value)));
+  const max = Math.max(1, ...seenMachines().map(m => sum(week.filter(e => e.machine === m), e => e.value)));
   return [
-    el('div', { class: 'grid' }, stat('قيمة إنتاج الأسبوع (جنيه)', money(sum(week, e => e.value)), 'week'), stat('الجوز المقبول هذا الأسبوع', sum(week, e => e.produced - e.rejected).toLocaleString('en-US'), 'week'), stat('بانتظار الاعتماد', live().filter(e => e.stage < 8).length, 'list'), stat('مطلوب منك', entries.filter(needsMe).length, 'list')),
-    el('section', {}, el('h2', {}, 'قيمة إنتاج الأسبوع حسب الماكينة'), myMachines().map(m => { const v = sum(week.filter(e => e.machine === m), e => e.value); const fill = el('i'); fill.style.width = (v * 100 / max) + '%'; return el('div', {}, `ماكينة ${m} — ${money(v)}`, el('div', { class: 'bar' }, fill)); })),
-    el('section', {}, el('h2', {}, 'أحدث الكشوف'), table(['الماكينة', 'التاريخ', 'المنتج', 'القيمة', 'المرحلة'], live().slice(0, 10).map(e => [e.machine, e.date, e.product, money(e.value), e.stageName])))
+    el('div', { class: 'grid' }, stat('قيمة إنتاج الأسبوع (جنيه)', money(sum(week, e => e.value)), 'week'), stat('الكمية المقبولة هذا الأسبوع', sum(week, e => e.produced - e.rejected).toLocaleString('en-US'), 'week'), stat('بانتظار الاعتماد', live().filter(e => e.stage < 8).length, 'list'), stat('مطلوب منك', entries.filter(needsMe).length, 'list')),
+    el('section', {}, el('h2', {}, 'قيمة إنتاج الأسبوع حسب الماكينة'), seenMachines().map(m => { const v = sum(week.filter(e => e.machine === m), e => e.value); const fill = el('i'); fill.style.width = (v * 100 / max) + '%'; return el('div', {}, `${mname(m)} — ${money(v)}`, el('div', { class: 'bar' }, fill)); })),
+    el('section', {}, el('h2', {}, 'أحدث الكشوف'), table(['الماكينة', 'التاريخ', 'المنتج', 'القيمة', 'المرحلة'], live().slice(0, 10).map(e => [mname(e.machine), e.date, e.product, money(e.value), e.stageName])))
   ];
 }
 
 function entryForm() {
   const e = editing;
-  const machine = select(myMachines().map(m => [m, 'ماكينة ' + m]), e?.machine);
+  const machine = machineSelect(myMachines(), e?.machine);
+  const pLabel = el('span'), rLabel = el('span');
+  const unitLabels = () => { const u = unit(+machine.value); pLabel.textContent = `${u} المنتج`; rLabel.textContent = `${u} المرفوض`; };
+  machine.addEventListener('change', unitLabels); unitLabels();
   const date = el('input', { type: 'date', required: true, max: today(), value: e?.date ?? today() });
   const shift = select(SHIFTS.map(s => [s, s]), e?.shift);
   const product = el('input', { required: true, maxLength: 100, value: e?.product ?? '' });
@@ -120,7 +141,7 @@ function entryForm() {
     ev.preventDefault();
     const body = { machine: +machine.value, date: date.value, shift: shift.value, product: product.value, produced: +produced.value, rejected: +rejected.value, notes: notes.value, workers: [...workers.children].map(r => ({ name: r.children[0].value, percent: +r.children[1].value })) };
     run(async () => { await api(e ? `entries/${e.id}/edit` : 'entries', body); editing = null; page = 'list'; await reload(); }, 'تم الحفظ. اعتمد الكشف من قائمة الكشوف لإرساله.');
-  } }, el('div', { class: 'grid' }, field('الماكينة', machine), field('التاريخ', date), field('الوردية', shift), field('المنتج', product), field('الجوز المنتج', produced), field('الجوز المرفوض', rejected), field('ملاحظات', notes)), el('h2', {}, 'العاملون ونسبهم'), workers, el('div', { class: 'row' }, el('button', { type: 'button', class: 'alt', onclick: () => addWorker() }, 'إضافة عامل'), total), el('button', {}, 'حفظ الكشف')));
+  } }, el('div', { class: 'grid' }, field('الماكينة', machine), field('التاريخ', date), field('الوردية', shift), field('المنتج', product), field(pLabel, produced), field(rLabel, rejected), field('ملاحظات', notes)), el('h2', {}, 'العاملون ونسبهم'), workers, el('div', { class: 'row' }, el('button', { type: 'button', class: 'alt', onclick: () => addWorker() }, 'إضافة عامل'), total), el('button', {}, 'حفظ الكشف')));
 }
 
 function entryCard(e) {
@@ -128,7 +149,7 @@ function entryCard(e) {
   const add = (title, fn, cls) => actions.append(button(title, fn, cls));
   const url = 'entries/' + e.id;
   if (!e.void) {
-    if (e.stage === me.role) add(me.role === 1 ? 'إرسال للاعتماد' : 'اعتماد', async () => { if (await ask('تأكيد الاعتماد', el('p', {}, `${e.product} — ماكينة ${e.machine} — ${money(e.value)} جنيه`))) await act(`${url}/approve/${e.stage}`, {}, 'تم الاعتماد'); });
+    if (e.stage === me.role) add(me.role === 1 ? 'إرسال للاعتماد' : 'اعتماد', async () => { if (await ask('تأكيد الاعتماد', el('p', {}, `${e.product} — ${mname(e.machine)} — ${money(e.value)} جنيه`))) await act(`${url}/approve/${e.stage}`, {}, 'تم الاعتماد'); });
     if (me.role === 1 && e.stage === 1) {
       add('تعديل', async () => { editing = e; page = 'entry'; render(); }, 'alt');
       add('إلغاء الكشف', async () => { const r = await askReason('إلغاء الكشف'); if (r !== null) await act(`${url}/void`, { reason: r }, 'تم الإلغاء'); }, 'danger');
@@ -137,7 +158,7 @@ function entryCard(e) {
     if ((me.role === 3 || me.role === 4) && e.stage === me.role && !e.pending) add('طلب تعديل الكميات', async () => {
       const p = el('input', { type: 'number', min: 0, step: 1, required: true, value: e.produced }), r = el('input', { type: 'number', min: 0, step: 1, required: true, value: e.rejected });
       const reason = el('textarea', { required: true, maxLength: 1000 }), file = el('input', { type: 'file', accept: '.pdf,.jpg,.jpeg,.png' });
-      if (!await ask('طلب تعديل', field('الجوز المنتج', p), field('الجوز المرفوض', r), field('السبب', reason), field('مذكرة مرفقة (اختياري)', file))) return;
+      if (!await ask('طلب تعديل', field(`${unit(e.machine)} المنتج`, p), field(`${unit(e.machine)} المرفوض`, r), field('السبب', reason), field('مذكرة مرفقة (اختياري)', file))) return;
       await act(`${url}/proposal`, { produced: +p.value, rejected: +r.value, reason: reason.value, attachment: file.files[0] ? await readFile(file.files[0]) : null }, 'تم تسجيل الطلب');
     }, 'alt');
     if (me.role === 4 && e.stage === 4 && e.pending) for (const accept of [true, false]) add(accept ? 'قبول التعديل' : 'رفض التعديل', async () => { const r = await askReason(accept ? 'قبول التعديل' : 'رفض التعديل', !accept); if (r !== null) await act(`${url}/proposal/${e.pending.id}/decision`, { accept, reason: r }, 'تم تسجيل القرار'); }, accept ? '' : 'danger');
@@ -146,12 +167,12 @@ function entryCard(e) {
       if (await ask('إرفاق كشف التوزيع الموقع', el('p', {}, 'لا تؤكد إلا بعد مراجعة توقيعات استلام العاملين.'), field('الكشف الموقع', file))) await act(`${url}/distribution`, await readFile(file.files[0]), 'تم إثبات التوزيع');
     });
   }
-  add('طباعة الإقرار', async () => printReceipt([e], `ماكينة ${e.machine} — ${e.date} — ${e.product}`), 'alt');
+  add('طباعة الإقرار', async () => printReceipt([e], `${mname(e.machine)} — ${e.date} — ${e.product}`), 'alt');
   add('السجل', async () => { const h = await api(url + '/history'); await ask('سجل الكشف', table(['الوقت', 'المستخدم', 'الإجراء', 'التفاصيل'], h.map(a => [new Date(a.utc).toLocaleString('ar-EG'), a.actor, ACTIONS[a.action] ?? a.action, a.detail]))); }, 'alt');
 
   const files = [...e.changes.filter(c => c.attachmentId).map(c => [c.attachmentId, 'مذكرة التعديل']), e.proofId && [e.proofId, 'كشف التوزيع الموقع']].filter(Boolean);
   return el('div', { class: 'card' + (needsMe(e) ? ' mine' : '') + (e.void ? ' void' : '') },
-    el('b', {}, `ماكينة ${e.machine} | ${e.date} | وردية ${e.shift} | ${e.product}`), ' ', el('span', { class: 'tag' }, e.stageName), e.payout && el('span', { class: 'tag' }, e.payout === 'paid' ? 'صرف للأسطى — بانتظار التوزيع' : 'تم التوزيع'),
+    el('b', {}, `${mname(e.machine)} | ${e.date} | وردية ${e.shift} | ${e.product}`), ' ', el('span', { class: 'tag' }, e.stageName), e.payout && el('span', { class: 'tag' }, e.payout === 'paid' ? 'صرف للأسطى — بانتظار التوزيع' : 'تم التوزيع'),
     el('div', {}, `منتج ${e.produced} − مرفوض ${e.rejected} × ${money(e.price)} = ${money(e.value)} جنيه`),
     el('div', {}, e.shares.map(s => `${s.name} ${s.percent}%: ${money(s.amount)}`).join(' | ')),
     e.notes && el('div', {}, 'ملاحظات: ' + e.notes),
@@ -166,7 +187,7 @@ function listView() {
     const found = entries.filter(e => (!filter.machine || e.machine === filter.machine) && (!filter.mine || needsMe(e)) && (!filter.text || (e.product + ' ' + e.date).includes(filter.text)));
     results.replaceChildren(el('p', {}, `${found.length} كشف — إجمالي ${money(sum(found.filter(e => !e.void), e => e.value))} جنيه`), ...found.slice(0, 200).map(entryCard));
   };
-  const m = select([[0, 'كل الماكينات'], ...myMachines().map(n => [n, 'ماكينة ' + n])], filter.machine);
+  const m = machineSelect(seenMachines(), filter.machine, 'كل الماكينات');
   const mine = el('input', { type: 'checkbox', checked: filter.mine });
   const text = el('input', { placeholder: 'بحث بالمنتج أو التاريخ', value: filter.text });
   m.onchange = () => { filter.machine = +m.value; draw(); }; mine.onchange = () => { filter.mine = mine.checked; draw(); }; text.oninput = () => { filter.text = text.value; draw(); };
@@ -179,11 +200,11 @@ function weekView() {
   const from = weekStart(weekDate), days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(from, i));
   const inWeek = live().filter(e => e.date >= from && e.date <= days[6]);
   const picker = el('input', { type: 'date', value: weekDate, onchange: ev => { weekDate = ev.target.value || today(); render(); } });
-  const rows = myMachines().map(m => {
+  const rows = seenMachines().map(m => {
     const list = inWeek.filter(e => e.machine === m);
     const due = list.filter(e => e.stage === 8 && !e.payout);
-    const action = el('div', {}, me.role === 5 && due.length ? button(`صرف ${money(sum(due, e => e.value))}`, async () => { if (await ask('تأكيد الصرف للأسطى', el('p', {}, `ماكينة ${m}: ${due.length} كشف بإجمالي ${money(sum(due, e => e.value))} جنيه. لا تسجل إلا بعد التسليم الفعلي.`))) await act('payouts', { machine: m, weekStart: from }, 'تم تسجيل الصرف'); }) : '', list.length ? button('إقرار الأسبوع', async () => printReceipt(list.filter(e => e.stage === 8), `ماكينة ${m} — أسبوع ${from} إلى ${days[6]}`), 'alt') : '');
-    return ['ماكينة ' + m, ...days.map(d => { const x = list.filter(e => e.date === d); return x.length ? sum(x, e => e.produced - e.rejected).toLocaleString('en-US') : '—'; }), money(sum(list, e => e.value)), money(sum(list.filter(e => e.stage === 8), e => e.value)), action];
+    const action = el('div', {}, me.role === 5 && due.length ? button(`صرف ${money(sum(due, e => e.value))}`, async () => { if (await ask('تأكيد الصرف للأسطى', el('p', {}, `${mname(m)}: ${due.length} كشف بإجمالي ${money(sum(due, e => e.value))} جنيه. لا تسجل إلا بعد التسليم الفعلي.`))) await act('payouts', { machine: m, weekStart: from }, 'تم تسجيل الصرف'); }) : '', list.length ? button('إقرار الأسبوع', async () => printReceipt(list.filter(e => e.stage === 8), `${mname(m)} — أسبوع ${from} إلى ${days[6]}`), 'alt') : '');
+    return [mname(m), ...days.map(d => { const x = list.filter(e => e.date === d); return x.length ? sum(x, e => e.produced - e.rejected).toLocaleString('en-US') : '—'; }), money(sum(list, e => e.value)), money(sum(list.filter(e => e.stage === 8), e => e.value)), action];
   });
   return el('section', {}, el('h2', {}, 'متابعة الأسبوع'), field('أي تاريخ من الأسبوع', picker), el('p', {}, `من الأربعاء ${from} إلى الثلاثاء ${days[6]} — الصرف الخميس ${addDays(from, 8)}`), table(['الماكينة', ...days.map(d => d.slice(5)), 'القيمة', 'المعتمد', ''], rows));
 }
@@ -211,30 +232,37 @@ let range = { from: '', to: '', machine: 0 };
 function reports() {
   range.from ||= weekStart(today()); range.to ||= addDays(range.from, 6);
   const from = el('input', { type: 'date', value: range.from }), to = el('input', { type: 'date', value: range.to });
-  const machine = select([[0, 'كل الماكينات'], ...myMachines().map(n => [n, 'ماكينة ' + n])], range.machine);
+  const machine = machineSelect(seenMachines(), range.machine, 'كل الماكينات');
   for (const c of [from, to, machine]) c.onchange = () => { range = { from: from.value, to: to.value, machine: +machine.value }; render(); };
   const list = live().filter(e => e.date >= range.from && e.date <= range.to && (!range.machine || e.machine === range.machine)).reverse();
-  const summary = () => table(['الماكينة', 'التاريخ', 'الوردية', 'المنتج', 'جوز مقبول', 'السعر', 'القيمة', 'المرحلة'], list.map(e => [e.machine, e.date, e.shift, e.product, e.produced - e.rejected, money(e.price), money(e.value), e.stageName]));
+  const summary = () => table(['الماكينة', 'التاريخ', 'الوردية', 'المنتج', 'كمية مقبولة', 'السعر', 'القيمة', 'المرحلة'], list.map(e => [mname(e.machine), e.date, e.shift, e.product, e.produced - e.rejected, money(e.price), money(e.value), e.stageName]));
   const workers = () => {
     const totals = new Map();
     for (const e of list) for (const s of e.shares) totals.set(s.name, (totals.get(s.name) ?? 0) + Math.round(s.amount * 100));
     return table(['العامل', 'المستحق'], [...totals].map(([n, c]) => [n, money(c / 100)]));
   };
   const total = `إجمالي قيمة الإنتاج: ${money(sum(list, e => e.value))} جنيه`;
-  return el('section', {}, el('h2', {}, 'تقارير الإنتاج'), el('div', { class: 'row' }, field('من', from), field('إلى', to), field('الماكينة', machine), button('طباعة / حفظ PDF', async () => printArea(el('div', {}, heading('تقرير إنتاج ماكينات الحقن'), el('p', {}, `الفترة: ${range.from} إلى ${range.to}`), el('p', {}, total), summary(), el('h2', {}, 'مستحقات العاملين'), workers()))), el('a', { class: 'button', href: `/api/report.csv?from=${range.from}&to=${range.to}&machine=${range.machine}`, download: '' }, 'تصدير CSV')), el('p', {}, el('b', {}, total)), summary(), el('h2', {}, 'مستحقات العاملين'), workers());
+  return el('section', {}, el('h2', {}, 'تقارير الإنتاج'), el('div', { class: 'row' }, field('من', from), field('إلى', to), field('الماكينة', machine), button('طباعة / حفظ PDF', async () => printArea(el('div', {}, heading('تقرير الإنتاج'), el('p', {}, `الفترة: ${range.from} إلى ${range.to}`), el('p', {}, total), summary(), el('h2', {}, 'مستحقات العاملين'), workers()))), el('a', { class: 'button', href: `/api/report.csv?from=${range.from}&to=${range.to}&machine=${range.machine}`, download: '' }, 'تصدير CSV')), el('p', {}, el('b', {}, total)), summary(), el('h2', {}, 'مستحقات العاملين'), workers());
 }
 
 function admin() {
   const name = el('input', { maxLength: 50, required: true }), pass = el('input', { type: 'password', autocomplete: 'new-password', minLength: 12 });
   const role = select(ROLES.map((r, i) => [i, r]), 1), disabled = el('input', { type: 'checkbox' });
-  const machines = [1, 2, 3, 4, 5].map(m => el('input', { type: 'checkbox', value: m }));
-  const users = el('div'), prices = [1, 2, 3, 4, 5].map(() => el('input', { type: 'number', min: 0.01, step: 'any' }));
-  const loadUsers = async () => users.replaceChildren(table(['الاسم', 'الدور', 'الماكينات', 'الحالة', ''], (await api('users')).map(u => [u.name, ROLES[u.role], u.machines.join('، ') || 'الكل', u.disabled ? 'موقوف' : 'نشط', button('تعديل', async () => { name.value = u.name; role.value = u.role; disabled.checked = u.disabled; machines.forEach(c => { c.checked = u.machines.includes(+c.value); }); pass.value = ''; name.scrollIntoView(); }, 'alt')])));
-  run(async () => { await loadUsers(); (await api('prices')).forEach((v, i) => { prices[i].value = v || ''; }); });
+  const machines = catalog.machines.map(m => el('input', { type: 'checkbox', value: m.id }));
+  const users = el('div');
+  const loadUsers = async () => users.replaceChildren(table(['الاسم', 'الدور', 'الماكينات', 'الحالة', ''], (await api('users')).map(u => [u.name, ROLES[u.role], u.machines.map(id => mach(id)?.name ?? id).join('، ') || 'الكل', u.disabled ? 'موقوف' : 'نشط', button('تعديل', async () => { name.value = u.name; role.value = u.role; disabled.checked = u.disabled; machines.forEach(c => { c.checked = u.machines.includes(+c.value); }); pass.value = ''; name.scrollIntoView(); }, 'alt')])));
+  run(loadUsers);
+  // Departments and machines: added here, never deleted (old entries keep pointing at them), only stopped.
+  const dId = { v: null }, dName = el('input', { maxLength: 50, required: true }), dUnit = el('input', { maxLength: 20, required: true, value: 'قطعة' }), dActive = el('input', { type: 'checkbox', checked: true });
+  const mId = { v: null }, mName = el('input', { maxLength: 50, required: true }), mDept = el('select', {}, catalog.departments.map(d => el('option', { value: d.id }, d.name))), mPrice = el('input', { type: 'number', min: 0, step: 'any', required: true }), mActive = el('input', { type: 'checkbox', checked: true });
+  const clear = () => { dId.v = mId.v = null; dName.value = mName.value = mPrice.value = ''; dActive.checked = mActive.checked = true; };
+  const deptTable = table(['القسم', 'وحدة القياس', 'الحالة', ''], catalog.departments.map(d => [d.name, d.unit, d.active ? 'يعمل' : 'موقوف', button('تعديل', async () => { dId.v = d.id; dName.value = d.name; dUnit.value = d.unit; dActive.checked = d.active; dName.scrollIntoView(); }, 'alt')]));
+  const machTable = table(['الماكينة', 'القسم', 'السعر للوحدة', 'الحالة', ''], catalog.machines.map(m => [m.name, catalog.departments.find(d => d.id === m.department)?.name, m.price ? money(m.price) : 'غير محدد', m.active ? 'تعمل' : 'موقوفة', button('تعديل', async () => { mId.v = m.id; mName.value = m.name; mDept.value = m.department; mPrice.value = m.price; mActive.checked = m.active; mName.scrollIntoView(); }, 'alt')]));
   const file = el('input', { type: 'file', accept: '.json' });
   return [
-    el('section', {}, el('h2', {}, 'أسعار الجوز'), el('div', { class: 'grid' }, prices.map((p, i) => field('ماكينة ' + (i + 1), p))), el('div', { class: 'row' }, button('حفظ الأسعار', async () => { await api('prices', prices.map(p => +p.value)); toast('تم حفظ الأسعار'); }))),
-    el('section', {}, el('h2', {}, 'المستخدمون'), el('form', { onsubmit: ev => { ev.preventDefault(); run(async () => { await api('users', { name: name.value, password: pass.value, role: +role.value, disabled: disabled.checked, machines: machines.filter(c => c.checked).map(c => +c.value) }); pass.value = ''; await loadUsers(); }, 'تم حفظ المستخدم'); } }, el('div', { class: 'grid' }, field('اسم المستخدم', name), field('كلمة المرور (اتركها فارغة للإبقاء)', pass), field('الدور', role), field('موقوف', disabled)), el('div', { class: 'row' }, 'الماكينات (بدون اختيار = الكل):', machines.map((c, i) => el('label', {}, String(i + 1), c))), el('button', {}, 'حفظ المستخدم')), users),
+    el('section', {}, el('h2', {}, 'الأقسام'), el('form', { onsubmit: ev => { ev.preventDefault(); run(async () => { await api('departments', { id: dId.v, name: dName.value, unit: dUnit.value, active: dActive.checked }); clear(); await reload(); }, 'تم حفظ القسم'); } }, el('div', { class: 'grid' }, field('اسم القسم (مثل: الطباعة)', dName), field('وحدة القياس (قطعة، جوز، متر...)', dUnit), field('يعمل', dActive)), el('button', {}, 'حفظ القسم')), deptTable),
+    el('section', {}, el('h2', {}, 'الماكينات وأسعارها'), el('p', {}, 'تغيير السعر يسري على الكشوف الجديدة فقط. الماكينة الموقوفة لا تقبل كشوفاً جديدة وتبقى كشوفها القديمة.'), el('form', { onsubmit: ev => { ev.preventDefault(); run(async () => { await api('machines', { id: mId.v, name: mName.value, department: +mDept.value, price: +mPrice.value, active: mActive.checked }); clear(); await reload(); }, 'تم حفظ الماكينة'); } }, el('div', { class: 'grid' }, field('اسم الماكينة', mName), field('القسم', mDept), field('سعر الوحدة (جنيه)', mPrice), field('تعمل', mActive)), el('button', {}, 'حفظ الماكينة')), machTable),
+    el('section', {}, el('h2', {}, 'المستخدمون'), el('form', { onsubmit: ev => { ev.preventDefault(); run(async () => { await api('users', { name: name.value, password: pass.value, role: +role.value, disabled: disabled.checked, machines: machines.filter(c => c.checked).map(c => +c.value) }); pass.value = ''; await loadUsers(); }, 'تم حفظ المستخدم'); } }, el('div', { class: 'grid' }, field('اسم المستخدم', name), field('كلمة المرور (اتركها فارغة للإبقاء)', pass), field('الدور', role), field('موقوف', disabled)), el('div', { class: 'row' }, 'الماكينات (بدون اختيار = الكل):', machines.map((c, i) => el('label', {}, mname(catalog.machines[i].id), c))), el('button', {}, 'حفظ المستخدم')), users),
     el('section', {}, el('h2', {}, 'استيراد بيانات برنامج Windows القديم'), el('p', {}, 'اختر الملف data.json من %LOCALAPPDATA%\\InjectionProduction. الكشوف المكررة يتم تجاهلها.'), el('div', { class: 'row' }, file, button('استيراد', async () => { if (!file.files[0]) throw Error('اختر الملف'); const r = await api('import/windows', JSON.parse((await file.files[0].text()).replace(/^\uFEFF/, ''))); await reload(); toast(`تم استيراد ${r.added} وتجاهل ${r.skipped}`); })))
   ];
 }

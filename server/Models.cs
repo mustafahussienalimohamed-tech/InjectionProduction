@@ -97,10 +97,29 @@ public class AuditEvent
     public string Hash { get; set; } = ""; // chained over the previous event
 }
 
+public class Department
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = "";
+    public string Unit { get; set; } = "جوز"; // what the department's output is counted in
+    public bool Active { get; set; } = true;
+}
+
+public class Machine
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = "";
+    public int Department { get; set; }
+    public decimal Price { get; set; } // current price per unit; each entry freezes its own copy
+    public bool Active { get; set; } = true;
+}
+
 public class Database
 {
+    public List<Department> Departments { get; set; } = new();
+    public List<Machine> Machines { get; set; } = new();
     public List<User> Users { get; set; } = new();
-    public decimal[] Prices { get; set; } = new decimal[5];
+    public decimal[] Prices { get; set; } = new decimal[5]; // legacy: migrated into Machines on first start
     public List<Entry> Entries { get; set; } = new();
     public List<Attachment> Attachments { get; set; } = new();
     public List<AuditEvent> Audit { get; set; } = new();

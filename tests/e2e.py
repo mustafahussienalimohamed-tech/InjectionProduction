@@ -22,16 +22,20 @@ PW = "Password-12345"
 admin = C(); check("admin login", admin.call("login", {"name": "admin", "password": ADMIN_PW})[0] == 200)
 check("wrong password 401", C().call("login", {"name": "admin", "password": "x"})[0] == 401)
 check("unauthenticated 401", C().call("entries")[0] == 401)
-check("missing X-App header rejected", admin.call("prices", [1]*5, hdr=False)[0] == 400)
-check("short price list rejected", admin.call("prices", [1, 2])[0] == 400)
-check("set prices", admin.call("prices", [10, 11, 12, 13, 14])[0] == 200)
+M = lambda i, price, **k: {"id": i, "name": k.get("name", f"ماكينة {i}"), "department": k.get("dept", 1), "price": price, "active": k.get("active", True)}
+check("missing X-App header rejected", admin.call("machines", M(1, 1), hdr=False)[0] == 400)
+s, cat = admin.call("catalog"); check("legacy migration: injection dept + 5 machines", s == 200 and len(cat["machines"]) == 5 and cat["departments"][0]["name"] == "الحقن", cat)
+check("negative price rejected", admin.call("machines", M(1, -5))[0] == 400)
+check("unknown department rejected", admin.call("machines", M(1, 5, dept=99))[0] == 400)
+check("set prices", all(admin.call("machines", M(i, 9 + i))[0] == 200 for i in range(1, 6)))
 users = {}
 for i, n in enumerate(["rec", "master", "eng", "cost", "pay", "hr", "audit"], start=1):
     check("create " + n, admin.call("users", {"name": n, "password": PW, "role": i, "machines": [1, 2] if n == "rec" else []})[0] == 200)
     users[n] = C(); users[n].call("login", {"name": n, "password": PW})
 check("weak password rejected", admin.call("users", {"name": "weak", "password": "short", "role": 1})[0] == 400)
 check("non-admin cannot create users", users["rec"].call("users", {"name": "z", "password": PW, "role": 1})[0] == 403)
-check("non-admin cannot set prices", users["rec"].call("prices", [1]*5)[0] == 403)
+check("non-admin cannot change machines", users["rec"].call("machines", M(1, 1))[0] == 403)
+check("non-admin cannot add departments", users["rec"].call("departments", {"name": "x", "unit": "y", "active": True})[0] == 403)
 
 d = datetime.date.today(); d -= datetime.timedelta(days=(d.weekday() - 2) % 7)  # this week's Wednesday
 entry = {"machine": 1, "date": str(d), "product": "حذاء", "shift": "الأولى", "produced": 1000, "rejected": 10, "notes": "",
@@ -111,6 +115,28 @@ old = {"Prices": [5, 5, 5, 5, 5], "Entries": [{"Id": "abc", "Machine": 2, "Date"
 s, r = admin.call("import/windows", old); check("import", s == 200 and r["added"] == 1, r)
 check("import idempotent", admin.call("import/windows", old)[1]["skipped"] == 1)
 check("import garbage", admin.call("import/windows", {"x": 1})[0] == 400)
+# departments and machines
+s, r_ = admin.call("departments", {"name": "الطباعة", "unit": "قطعة", "active": True}); check("add department", s == 200, r_); pd = r_["id"]
+check("duplicate department rejected", admin.call("departments", {"name": "الطباعة", "unit": "قطعة", "active": True})[0] == 409)
+s, r_ = admin.call("machines", {"name": "طابعة 1", "department": pd, "price": 2.5, "active": True}); check("add machine to new dept", s == 200, r_); pm = r_["id"]
+check("new machine id follows old ones", pm == 6, pm)
+check("duplicate machine name in dept rejected", admin.call("machines", {"name": "طابعة 1", "department": pd, "price": 1, "active": True})[0] == 409)
+check("user assigned to new machine", admin.call("users", {"name": "printrec", "password": PW, "role": 1, "machines": [pm]})[0] == 200)
+check("unknown machine in user rejected", admin.call("users", {"name": "bad", "password": PW, "role": 1, "machines": [77]})[0] == 400)
+pr = C(); pr.call("login", {"name": "printrec", "password": PW})
+pe = {**entry, "machine": pm, "product": "قميص", "produced": 400, "rejected": 0, "date": str(d)}
+check("recorder limited to its machine", pr.call("entries", {**entry, "machine": 1})[0] == 403)
+s, r_ = pr.call("entries", pe); check("entry on printing machine", s == 200, r_)
+e = [x for x in pr.call("entries")[1] if x["machine"] == pm][0]; check("printing value = 400 x 2.5", e["value"] == 1000, e)
+admin.call("machines", {"id": pm, "name": "طابعة 1", "department": pd, "price": 9, "active": True})
+e = [x for x in pr.call("entries")[1] if x["machine"] == pm][0]; check("price change keeps old entry value", e["value"] == 1000)
+s, csv = admin.call(f"report.csv?from={d}&to={d + datetime.timedelta(days=6)}&machine={pm}"); check("csv has department+machine name", "الطباعة".encode() in csv and "طابعة 1".encode() in csv)
+admin.call("machines", {"id": pm, "name": "طابعة 1", "department": pd, "price": 9, "active": False})
+check("stopped machine rejects new entries", pr.call("entries", {**pe, "product": "آخر"})[0] == 400)
+check("stopped machine keeps old entries", any(x["machine"] == pm for x in pr.call("entries")[1]))
+admin.call("machines", {"id": pm, "name": "طابعة 1", "department": pd, "price": 9, "active": True})
+admin.call("departments", {"id": pd, "name": "الطباعة", "unit": "قطعة", "active": False})
+check("stopped department rejects new entries", pr.call("entries", {**pe, "product": "ثالث"})[0] == 400)
 # lockout
 lk = C(); [lk.call("login", {"name": "master", "password": "bad"}) for _ in range(5)]
 check("account lockout", C().call("login", {"name": "master", "password": PW})[0] == 429)

@@ -23,6 +23,7 @@ public static class ServerHost
         dataDir ??= builder.Configuration["DataDir"] ?? Path.Combine(builder.Environment.ContentRootPath, "data");
         var store = new Store(dataDir);
         var hasher = new PasswordHasher<User>();
+        store.Write(db => { Catalog.Migrate(db); return true; });
 
         builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 10 * 1024 * 1024);
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(o =>

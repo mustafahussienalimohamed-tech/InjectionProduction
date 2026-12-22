@@ -16,6 +16,8 @@ public record Note(string? Reason);
 public record FileInput(string? Name, string? Data); // Data is base64
 public record Proposal(decimal Produced, decimal Rejected, string? Reason, FileInput? Attachment);
 public record Decision(bool Accept, string? Reason);
+public record DepartmentInput(int? Id, string? Name, string? Unit, bool Active);
+public record MachineInput(int? Id, string? Name, int Department, decimal Price, bool Active);
 public record PayInput(int Machine, DateOnly WeekStart);
 
 public static class Api
@@ -68,7 +70,7 @@ public static class Api
         }
         void Fill(Database db, Entry e, EntryInput n)
         {
-            if (n.Machine is < 1 or > 5) throw new ApiError("رقم الماكينة غير صحيح");
+            if (Catalog.Usable(db, n.Machine) is null) throw new ApiError("الماكينة غير موجودة أو موقوفة");
             if (n.Date == default || n.Date > DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1))) throw new ApiError("راجع التاريخ");
             if (!Shifts.Contains(n.Shift)) throw new ApiError("راجع الوردية");
             var product = Text(n.Product, 100, "المنتج");
@@ -151,7 +153,7 @@ public static class Api
             var name = Text(n.Name, 50, "اسم المستخدم");
             if (n.Role is < 0 or > 7) throw new ApiError("الدور غير صحيح");
             var machines = (n.Machines ?? new()).Distinct().Order().ToList();
-            if (machines.Any(m => m is < 1 or > 5)) throw new ApiError("رقم ماكينة غير صحيح");
+            if (machines.Any(m => db.Machines.All(x => x.Id != m))) throw new ApiError("رقم ماكينة غير صحيح");
             var u = db.Users.FirstOrDefault(x => x.Name == name);
             var password = n.Password ?? "";
             if ((u is null || password.Length > 0) && password.Length < 12) throw new ApiError("كلمة المرور 12 حرفاً على الأقل");
@@ -165,14 +167,37 @@ public static class Api
             return Results.Ok();
         }));
 
-        api.MapGet("/prices", () => store.Read(db => Results.Ok(db.Prices.ToArray())));
-        api.MapPost("/prices", (decimal[] prices, HttpContext c) => store.Write(db =>
+        api.MapGet("/catalog", () => store.Read(db => Results.Ok(new
+        {
+            departments = db.Departments.Select(d => new { d.Id, d.Name, d.Unit, d.Active }),
+            machines = db.Machines.Select(m => new { m.Id, m.Name, m.Department, m.Price, m.Active })
+        })));
+        // Creates a department (no Id) or updates one. Departments are never deleted, only stopped.
+        api.MapPost("/departments", (DepartmentInput n, HttpContext c) => store.Write(db =>
         {
             var me = Require(db, c, Roles.Admin);
-            if (prices.Length != 5 || prices.Any(p => p <= 0 || p > 100_000)) throw new ApiError("أدخل خمسة أسعار أكبر من صفر");
-            Store.Log(db, me.Name, "prices-changed", null, $"{string.Join(" | ", db.Prices)} => {string.Join(" | ", prices)}");
-            db.Prices = prices;
-            return Results.Ok();
+            var name = Text(n.Name, 50, "اسم القسم");
+            var unit = Text(n.Unit, 20, "وحدة القياس");
+            var d = n.Id is null ? null : db.Departments.FirstOrDefault(x => x.Id == n.Id) ?? throw new ApiError("القسم غير موجود", 404);
+            if (db.Departments.Any(x => x != d && x.Name == name)) throw new ApiError("اسم القسم مستخدم", 409);
+            if (d is null) db.Departments.Add(d = new Department { Id = db.Departments.Max(x => x.Id) + 1 });
+            d.Name = name; d.Unit = unit; d.Active = n.Active;
+            Store.Log(db, me.Name, "department-saved", null, $"{d.Id} {name} unit={unit} active={d.Active}");
+            return Results.Ok(new { d.Id });
+        }));
+        api.MapPost("/machines", (MachineInput n, HttpContext c) => store.Write(db =>
+        {
+            var me = Require(db, c, Roles.Admin);
+            var name = Text(n.Name, 50, "اسم الماكينة");
+            if (db.Departments.All(x => x.Id != n.Department)) throw new ApiError("القسم غير موجود");
+            if (n.Price < 0 || n.Price > 100_000) throw new ApiError("راجع السعر");
+            var m = n.Id is null ? null : db.Machines.FirstOrDefault(x => x.Id == n.Id) ?? throw new ApiError("الماكينة غير موجودة", 404);
+            if (db.Machines.Any(x => x != m && x.Department == n.Department && x.Name == name)) throw new ApiError("اسم الماكينة مستخدم في هذا القسم", 409);
+            if (m is null) db.Machines.Add(m = new Machine { Id = db.Machines.Max(x => x.Id) + 1 });
+            var before = $"{m.Name} dept={m.Department} price={m.Price} active={m.Active}";
+            m.Name = name; m.Department = n.Department; m.Price = n.Price; m.Active = n.Active;
+            Store.Log(db, me.Name, "machine-saved", null, $"{m.Id}: {before} => {m.Name} dept={m.Department} price={m.Price} active={m.Active}");
+            return Results.Ok(new { m.Id });
         }));
 
         api.MapGet("/entries", (HttpContext c) => store.Read(db =>
@@ -186,7 +211,7 @@ public static class Api
             if (!me.Sees(n.Machine)) throw new ApiError("الماكينة غير مخصصة لك", 403);
             var e = new Entry();
             Fill(db, e, n);
-            e.Price = db.Prices[e.Machine - 1];
+            e.Price = db.Machines.First(m => m.Id == e.Machine).Price;
             if (e.Price <= 0) throw new ApiError("يجب أن يحدد مدير النظام سعر الماكينة أولاً");
             db.Entries.Add(e);
             Store.Log(db, me.Name, "created", e.Id);
@@ -204,7 +229,7 @@ public static class Api
             Fill(db, e, n);
             if (e.Machine != oldMachine)
             {
-                e.Price = db.Prices[e.Machine - 1];
+                e.Price = db.Machines.First(m => m.Id == e.Machine).Price;
                 if (e.Price <= 0) throw new ApiError("لم يحدد سعر هذه الماكينة");
             }
             Store.Log(db, me.Name, "edited", e.Id, before);
@@ -340,10 +365,10 @@ public static class Api
             }
             var csv = new StringBuilder();
             void Row(params object?[] cells) => csv.AppendLine(string.Join(',', cells.Select(Cell)));
-            Row("الماكينة", "التاريخ", "الوردية", "المنتج", "العامل", "النسبة", "المستحق", "قيمة الكشف", "المرحلة", "الصرف");
+            Row("القسم", "الماكينة", "التاريخ", "الوردية", "المنتج", "العامل", "النسبة", "المستحق", "قيمة الكشف", "المرحلة", "الصرف");
             foreach (var e in db.Entries.Where(e => !e.Void && me.Sees(e.Machine) && e.Date >= from && e.Date <= to && (machine is null or 0 || e.Machine == machine)).OrderBy(e => e.Date))
                 foreach (var s in e.Shares())
-                    Row(e.Machine, e.Date.ToString("yyyy-MM-dd"), e.Shift, e.Product, s.Name, s.Percent, s.Amount, e.Value, Roles.StageName(e.Stage),
+                    Row(db.Departments.FirstOrDefault(d => d.Id == db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Department)?.Name, db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Name, e.Date.ToString("yyyy-MM-dd"), e.Shift, e.Product, s.Name, s.Percent, s.Amount, e.Value, Roles.StageName(e.Stage),
                         e.Payout == PayStatus.Paid ? "صرف للأسطى" : e.Payout == PayStatus.Distributed ? "تم التوزيع" : "");
             var bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray();
             return Results.File(bytes, "text/csv; charset=utf-8", $"report-{from:yyyy-MM-dd}-{to:yyyy-MM-dd}.csv");
@@ -356,11 +381,9 @@ public static class Api
             int added = 0, skipped = 0;
             try
             {
-                if (db.Prices.All(p => p == 0))
-                {
-                    var prices = old.GetProperty("Prices").EnumerateArray().Select(x => x.GetDecimal()).ToArray();
-                    if (prices.Length == 5 && prices.All(p => p >= 0)) db.Prices = prices;
-                }
+                var prices = old.GetProperty("Prices").EnumerateArray().Select(x => x.GetDecimal()).ToArray();
+                for (var i = 0; i < Math.Min(5, prices.Length); i++)
+                    if (db.Machines.FirstOrDefault(m => m.Id == i + 1) is { Price: 0 } mp && prices[i] > 0) mp.Price = prices[i];
                 foreach (var o in old.GetProperty("Entries").EnumerateArray())
                 {
                     var id = "win-" + o.GetProperty("Id").GetString();
@@ -382,7 +405,7 @@ public static class Api
                         Stage = Math.Clamp(o.GetProperty("Stage").GetInt32() + 1, 1, Roles.Final),
                         Payout = payout.Length == 0 ? PayStatus.None : payout == "تم تأكيد التوزيع" ? PayStatus.Distributed : PayStatus.Paid
                     };
-                    if (e.Machine is < 1 or > 5) throw new ApiError("رقم ماكينة غير صحيح في الملف");
+                    if (db.Machines.All(m => m.Id != e.Machine)) throw new ApiError("رقم ماكينة غير صحيح في الملف");
                     db.Entries.Add(e);
                     Store.Log(db, me.Name, "imported", e.Id, "اعتمادات النسخة القديمة غير موثقة بهوية\n" + o.GetProperty("History").GetString());
                     added++;
