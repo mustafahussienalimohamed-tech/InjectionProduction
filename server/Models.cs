@@ -55,6 +55,7 @@ public class Entry
     public string Notes { get; set; } = "";
     public int Stage { get; set; } = 1;
     public bool Void { get; set; }
+    public bool Emergency { get; set; } // entered by the administrator while the normal flow was unavailable
     public string Payout { get; set; } = PayStatus.None;
     public string? ProofId { get; set; }
     public List<Change> Changes { get; set; } = new();

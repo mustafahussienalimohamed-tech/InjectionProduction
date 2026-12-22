@@ -90,7 +90,7 @@ function render() {
   $('who').replaceChildren(); $('nav').hidden = !me;
   if (!me) { $('nav').replaceChildren(); $('main').replaceChildren(loginView()); return; }
   $('who').append(me.name + ' — ' + ROLES[me.role] + ' ', button('خروج', async () => { await api('logout', {}); me = null; entries = []; render(); }, 'alt'));
-  const pages = [['dashboard', 'لوحة المتابعة', dashboard], me.role === 1 && ['entry', editing ? 'تعديل كشف' : 'تسجيل الإنتاج', entryForm], ['list', 'الكشوف والاعتمادات', listView], ['week', 'متابعة الأسبوع', weekView], ['reports', 'التقارير', reports], me.role === 0 && ['admin', 'الإدارة', admin], (me.role === 0 || me.role === 7) && ['audit', 'سجل المراجعة', auditView], ['account', 'حسابي', account]].filter(Boolean);
+  const pages = [['dashboard', 'لوحة المتابعة', dashboard], (me.role === 1 || me.role === 0) && ['entry', editing ? 'تعديل كشف' : 'تسجيل الإنتاج', entryForm], ['list', 'الكشوف والاعتمادات', listView], ['week', 'متابعة الأسبوع', weekView], ['reports', 'التقارير', reports], me.role === 0 && ['admin', 'الإدارة', admin], (me.role === 0 || me.role === 7) && ['audit', 'سجل المراجعة', auditView], ['account', 'حسابي', account]].filter(Boolean);
   if (!pages.some(p => p[0] === page)) page = 'dashboard';
   $('nav').replaceChildren(...pages.map(([id, title]) => el('button', { class: id === page ? 'on' : '', onclick: () => go(id) }, title)));
   const current = pages.find(p => p[0] === page)[2]();
@@ -150,7 +150,7 @@ function entryCard(e) {
   const url = 'entries/' + e.id;
   if (!e.void) {
     if (e.stage === me.role) add(me.role === 1 ? 'إرسال للاعتماد' : 'اعتماد', async () => { if (await ask('تأكيد الاعتماد', el('p', {}, `${e.product} — ${mname(e.machine)} — ${money(e.value)} جنيه`))) await act(`${url}/approve/${e.stage}`, {}, 'تم الاعتماد'); });
-    if (me.role === 1 && e.stage === 1) {
+    if ((me.role === 1 || me.role === 0) && e.stage === 1) {
       add('تعديل', async () => { editing = e; page = 'entry'; render(); }, 'alt');
       add('إلغاء الكشف', async () => { const r = await askReason('إلغاء الكشف'); if (r !== null) await act(`${url}/void`, { reason: r }, 'تم الإلغاء'); }, 'danger');
     }
@@ -167,12 +167,13 @@ function entryCard(e) {
       if (await ask('إرفاق كشف التوزيع الموقع', el('p', {}, 'لا تؤكد إلا بعد مراجعة توقيعات استلام العاملين.'), field('الكشف الموقع', file))) await act(`${url}/distribution`, await readFile(file.files[0]), 'تم إثبات التوزيع');
     });
   }
+  if (!e.void) add('طباعة كشف للتوقيع اليدوي', async () => printSheet(e), 'alt');
   add('طباعة الإقرار', async () => printReceipt([e], `${mname(e.machine)} — ${e.date} — ${e.product}`), 'alt');
   add('السجل', async () => { const h = await api(url + '/history'); await ask('سجل الكشف', table(['الوقت', 'المستخدم', 'الإجراء', 'التفاصيل'], h.map(a => [new Date(a.utc).toLocaleString('ar-EG'), a.actor, ACTIONS[a.action] ?? a.action, a.detail]))); }, 'alt');
 
   const files = [...e.changes.filter(c => c.attachmentId).map(c => [c.attachmentId, 'مذكرة التعديل']), e.proofId && [e.proofId, 'كشف التوزيع الموقع']].filter(Boolean);
   return el('div', { class: 'card' + (needsMe(e) ? ' mine' : '') + (e.void ? ' void' : '') },
-    el('b', {}, `${mname(e.machine)} | ${e.date} | وردية ${e.shift} | ${e.product}`), ' ', el('span', { class: 'tag' }, e.stageName), e.payout && el('span', { class: 'tag' }, e.payout === 'paid' ? 'صرف للأسطى — بانتظار التوزيع' : 'تم التوزيع'),
+    el('b', {}, `${mname(e.machine)} | ${e.date} | وردية ${e.shift} | ${e.product}`), ' ', el('span', { class: 'tag' }, e.stageName), e.emergency && el('span', { class: 'tag' }, 'إدخال طارئ بواسطة المدير'), e.payout && el('span', { class: 'tag' }, e.payout === 'paid' ? 'صرف للأسطى — بانتظار التوزيع' : 'تم التوزيع'),
     el('div', {}, `منتج ${e.produced} − مرفوض ${e.rejected} × ${money(e.price)} = ${money(e.value)} جنيه`),
     el('div', {}, e.shares.map(s => `${s.name} ${s.percent}%: ${money(s.amount)}`).join(' | ')),
     e.notes && el('div', {}, 'ملاحظات: ' + e.notes),
@@ -226,6 +227,16 @@ function printReceipt(list, title) {
   printArea(
     el('div', { class: 'page' }, heading('إقرار استلام ومسؤولية توزيع مستحقات الإنتاج'), el('p', {}, title), el('p', {}, `إجمالي المبلغ: ${total} جنيه`), el('p', {}, 'أقر أنا / .................................... باستلام المبلغ لتوزيعه على العاملين بالكشف طبقاً للمبالغ المعتمدة، وأتحمل مسؤولية التوزيع وإعادة المتبقي وتقديم كشف موقع من العاملين بما يفيد الاستلام.'), el('p', {}, 'توقيع الأسطى: ....................      مسؤول الصرف: ....................')),
     el('div', { class: 'page' }, heading('كشف التوزيع'), el('p', {}, title), table(['العامل', 'المستحق (جنيه)', 'التوقيع'], [...totals].map(([n, c]) => [n, money(c / 100), ''])), el('p', {}, `الإجمالي: ${total} جنيه`)));
+}
+
+// Paper sheet for manual signatures (used when the system is down). Printable at any stage.
+function printSheet(e) {
+  const sign = ROLES.slice(1).map(r => [r, '', '']);
+  printArea(el('div', { class: 'page' }, heading('كشف إنتاج للتوقيع اليدوي'),
+    table(['البند', 'القيمة'], [['القسم / الماكينة', mname(e.machine)], ['التاريخ', e.date], ['الوردية', e.shift], ['المنتج', e.product], [`${unit(e.machine)} المنتج`, e.produced], [`${unit(e.machine)} المرفوض`, e.rejected], ['سعر الوحدة', money(e.price)], ['القيمة', money(e.value) + ' جنيه'], ['ملاحظات', e.notes || '']]),
+    el('h2', {}, 'العاملون'), table(['العامل', 'النسبة', 'المستحق (جنيه)', 'التوقيع'], e.shares.map(s => [s.name, s.percent + '%', money(s.amount), ''])),
+    el('h2', {}, 'الاعتمادات'), table(['الجهة', 'الاسم', 'التوقيع / التاريخ'], sign),
+    el('p', {}, e.emergency ? 'إدخال طارئ بواسطة المدير' : '')));
 }
 
 let range = { from: '', to: '', machine: 0 };

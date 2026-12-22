@@ -51,7 +51,7 @@ public static class Api
         }
         object View(Database db, Entry e) => new
         {
-            e.Id, e.Machine, e.Date, e.Product, e.Shift, e.Produced, e.Rejected, e.Price, e.Value, e.Notes, e.Stage, e.Void, e.Payout, e.ProofId, e.Changes,
+            e.Id, e.Machine, e.Date, e.Product, e.Shift, e.Produced, e.Rejected, e.Price, e.Value, e.Notes, e.Stage, e.Void, e.Emergency, e.Payout, e.ProofId, e.Changes,
             Pending = e.Pending(),
             StageName = e.Void ? "ملغى" : Roles.StageName(e.Stage),
             Shares = e.Shares()
@@ -207,20 +207,20 @@ public static class Api
         }));
         api.MapPost("/entries", (EntryInput n, HttpContext c) => store.Write(db =>
         {
-            var me = Require(db, c, Roles.Recorder);
+            var me = Require(db, c, Roles.Recorder, Roles.Admin);
             if (!me.Sees(n.Machine)) throw new ApiError("الماكينة غير مخصصة لك", 403);
-            var e = new Entry();
+            var e = new Entry { Emergency = me.Role == Roles.Admin };
             Fill(db, e, n);
             e.Price = db.Machines.First(m => m.Id == e.Machine).Price;
             if (e.Price <= 0) throw new ApiError("يجب أن يحدد مدير النظام سعر الماكينة أولاً");
             db.Entries.Add(e);
-            Store.Log(db, me.Name, "created", e.Id);
+            Store.Log(db, me.Name, "created", e.Id, e.Emergency ? "إدخال طارئ بواسطة المدير" : "");
             return Results.Ok(new { e.Id });
         }));
         // Only a draft (not yet approved by the recorder, or returned to them) can be edited.
         api.MapPost("/entries/{id}/edit", (string id, EntryInput n, HttpContext c) => store.Write(db =>
         {
-            var me = Require(db, c, Roles.Recorder);
+            var me = Require(db, c, Roles.Recorder, Roles.Admin);
             var e = Active(db, me, id);
             if (e.Stage != Roles.Recorder) throw new ApiError("لا يمكن تعديل كشف بعد اعتماد التسجيل", 409);
             if (!me.Sees(n.Machine)) throw new ApiError("الماكينة غير مخصصة لك", 403);

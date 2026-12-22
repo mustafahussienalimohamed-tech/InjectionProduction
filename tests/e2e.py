@@ -137,6 +137,15 @@ check("stopped machine keeps old entries", any(x["machine"] == pm for x in pr.ca
 admin.call("machines", {"id": pm, "name": "طابعة 1", "department": pd, "price": 9, "active": True})
 admin.call("departments", {"id": pd, "name": "الطباعة", "unit": "قطعة", "active": False})
 check("stopped department rejects new entries", pr.call("entries", {**pe, "product": "ثالث"})[0] == 400)
+# emergency entry by admin
+ae = {**entry, "date": str(d + datetime.timedelta(days=3)), "product": "طارئ"}
+s_, r_ = admin.call("entries", ae); check("admin creates emergency entry", s_ == 200, r_); aid = r_["id"]
+e = [x for x in admin.call("entries")[1] if x["id"] == aid][0]; check("flagged emergency, stage 1", e["emergency"] and e["stage"] == 1)
+check("admin edits stage-1 entry", admin.call(f"entries/{aid}/edit", {**ae, "produced": 700})[0] == 200)
+check("admin cannot approve it", admin.call(f"entries/{aid}/approve/1", {})[0] == 403)
+check("recorder can still submit it", users["rec"].call(f"entries/{aid}/approve/1", {})[0] == 200)
+check("emergency logged", any("طارئ" in h["detail"] for h in admin.call(f"entries/{aid}/history")[1]))
+check("recorder entries not flagged", not [x for x in admin.call("entries")[1] if x["product"] == "شبشب"][0]["emergency"])
 # lockout
 lk = C(); [lk.call("login", {"name": "master", "password": "bad"}) for _ in range(5)]
 check("account lockout", C().call("login", {"name": "master", "password": PW})[0] == 429)
