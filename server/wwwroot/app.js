@@ -120,12 +120,13 @@ function entryForm() {
   const e = editing;
   const machine = machineSelect(myMachines(), e?.machine);
   const pLabel = el('span'), rLabel = el('span');
-  const unitLabels = () => { const u = unit(+machine.value); pLabel.textContent = `${u} المنتج`; rLabel.textContent = `${u} المرفوض`; };
+  const unitLabels = () => { const u = unit(+machine.value); pLabel.textContent = `الإنتاج المقبول (${u})`; rLabel.textContent = `الإنتاج الهالك (${u})`; };
   machine.addEventListener('change', unitLabels); unitLabels();
   const date = el('input', { type: 'date', required: true, max: today(), value: e?.date ?? today() });
   const shift = select(SHIFTS.map(s => [s, s]), e?.shift);
   const product = el('input', { required: true, maxLength: 100, value: e?.product ?? '' });
-  const produced = el('input', { type: 'number', min: 0, step: 1, required: true, value: e?.produced ?? '' });
+  const kind = el('input', { required: true, maxLength: 100, value: e?.kind ?? '' });
+  const produced = el('input', { type: 'number', min: 0, step: 1, required: true, value: e ? e.produced - e.rejected : '' }); // accepted
   const rejected = el('input', { type: 'number', min: 0, step: 1, required: true, value: e?.rejected ?? 0 });
   const notes = el('input', { maxLength: 1000, value: e?.notes ?? '' });
   const workers = el('div');
@@ -139,9 +140,9 @@ function entryForm() {
   (e?.workers ?? e?.shares ?? [{}]).forEach(addWorker);
   return el('section', {}, el('h2', {}, e ? 'تعديل كشف' : 'تسجيل كشف إنتاج يومي'), el('form', { onsubmit: ev => {
     ev.preventDefault();
-    const body = { machine: +machine.value, date: date.value, shift: shift.value, product: product.value, produced: +produced.value, rejected: +rejected.value, notes: notes.value, workers: [...workers.children].map(r => ({ name: r.children[0].value, percent: +r.children[1].value })) };
+    const body = { machine: +machine.value, date: date.value, shift: shift.value, product: product.value, kind: kind.value, produced: +produced.value + +rejected.value, rejected: +rejected.value, notes: notes.value, workers: [...workers.children].map(r => ({ name: r.children[0].value, percent: +r.children[1].value })) };
     run(async () => { await api(e ? `entries/${e.id}/edit` : 'entries', body); editing = null; page = 'list'; await reload(); }, 'تم الحفظ. اعتمد الكشف من قائمة الكشوف لإرساله.');
-  } }, el('div', { class: 'grid' }, field('الماكينة', machine), field('التاريخ', date), field('الوردية', shift), field('المنتج', product), field(pLabel, produced), field(rLabel, rejected), field('ملاحظات', notes)), el('h2', {}, 'العاملون ونسبهم'), workers, el('div', { class: 'row' }, el('button', { type: 'button', class: 'alt', onclick: () => addWorker() }, 'إضافة عامل'), total), el('button', {}, 'حفظ الكشف')));
+  } }, el('div', { class: 'grid' }, field('الماكينة', machine), field('التاريخ', date), field('الوردية', shift), field('اسم الموديل', product), field('النوع', kind), field(pLabel, produced), field(rLabel, rejected), field('ملاحظات', notes)), el('h2', {}, 'العاملون ونسبهم'), workers, el('div', { class: 'row' }, el('button', { type: 'button', class: 'alt', onclick: () => addWorker() }, 'إضافة عامل'), total), el('button', {}, 'حفظ الكشف')));
 }
 
 function entryCard(e) {
@@ -156,10 +157,10 @@ function entryCard(e) {
     }
     if (e.stage === me.role && me.role > 1) add('إرجاع للتسجيل', async () => { const r = await askReason('إرجاع الكشف للتسجيل'); if (r !== null) await act(`${url}/return`, { reason: r }, 'تم الإرجاع'); }, 'alt');
     if ((me.role === 3 || me.role === 4) && e.stage === me.role && !e.pending) add('طلب تعديل الكميات', async () => {
-      const p = el('input', { type: 'number', min: 0, step: 1, required: true, value: e.produced }), r = el('input', { type: 'number', min: 0, step: 1, required: true, value: e.rejected });
+      const p = el('input', { type: 'number', min: 0, step: 1, required: true, value: e.produced - e.rejected }), r = el('input', { type: 'number', min: 0, step: 1, required: true, value: e.rejected });
       const reason = el('textarea', { required: true, maxLength: 1000 }), file = el('input', { type: 'file', accept: '.pdf,.jpg,.jpeg,.png' });
-      if (!await ask('طلب تعديل', field(`${unit(e.machine)} المنتج`, p), field(`${unit(e.machine)} المرفوض`, r), field('السبب', reason), field('مذكرة مرفقة (اختياري)', file))) return;
-      await act(`${url}/proposal`, { produced: +p.value, rejected: +r.value, reason: reason.value, attachment: file.files[0] ? await readFile(file.files[0]) : null }, 'تم تسجيل الطلب');
+      if (!await ask('طلب تعديل', field(`الإنتاج المقبول (${unit(e.machine)})`, p), field(`الإنتاج الهالك (${unit(e.machine)})`, r), field('السبب', reason), field('مذكرة مرفقة (اختياري)', file))) return;
+      await act(`${url}/proposal`, { produced: +p.value + +r.value, rejected: +r.value, reason: reason.value, attachment: file.files[0] ? await readFile(file.files[0]) : null }, 'تم تسجيل الطلب');
     }, 'alt');
     if (me.role === 4 && e.stage === 4 && e.pending) for (const accept of [true, false]) add(accept ? 'قبول التعديل' : 'رفض التعديل', async () => { const r = await askReason(accept ? 'قبول التعديل' : 'رفض التعديل', !accept); if (r !== null) await act(`${url}/proposal/${e.pending.id}/decision`, { accept, reason: r }, 'تم تسجيل القرار'); }, accept ? '' : 'danger');
     if (me.role === 5 && e.payout === 'paid') add('إثبات التوزيع', async () => {
@@ -173,11 +174,11 @@ function entryCard(e) {
 
   const files = [...e.changes.filter(c => c.attachmentId).map(c => [c.attachmentId, 'مذكرة التعديل']), e.proofId && [e.proofId, 'كشف التوزيع الموقع']].filter(Boolean);
   return el('div', { class: 'card' + (needsMe(e) ? ' mine' : '') + (e.void ? ' void' : '') },
-    el('b', {}, `${mname(e.machine)} | ${e.date} | وردية ${e.shift} | ${e.product}`), ' ', el('span', { class: 'tag' }, e.stageName), e.emergency && el('span', { class: 'tag' }, 'إدخال طارئ بواسطة المدير'), e.payout && el('span', { class: 'tag' }, e.payout === 'paid' ? 'صرف للأسطى — بانتظار التوزيع' : 'تم التوزيع'),
-    el('div', {}, `منتج ${e.produced} − مرفوض ${e.rejected} × ${money(e.price)} = ${money(e.value)} جنيه`),
+    el('b', {}, `${mname(e.machine)} | ${e.date} | وردية ${e.shift} | ${e.product} — ${e.kind}`), ' ', el('span', { class: 'tag' }, e.stageName), e.emergency && el('span', { class: 'tag' }, 'إدخال طارئ بواسطة المدير'), e.payout && el('span', { class: 'tag' }, e.payout === 'paid' ? 'صرف للأسطى — بانتظار التوزيع' : 'تم التوزيع'),
+    el('div', {}, `مقبول ${e.produced - e.rejected} ${unit(e.machine)} × ${money(e.price)} = ${money(e.value)} جنيه | هالك ${e.rejected}`),
     el('div', {}, e.shares.map(s => `${s.name} ${s.percent}%: ${money(s.amount)}`).join(' | ')),
     e.notes && el('div', {}, 'ملاحظات: ' + e.notes),
-    e.pending && el('p', {}, `طلب معلق من ${e.pending.actor}: المنتج ${e.pending.oldProduced} ← ${e.pending.newProduced}، المرفوض ${e.pending.oldRejected} ← ${e.pending.newRejected} — ${e.pending.reason}`),
+    e.pending && el('p', {}, `طلب معلق من ${e.pending.actor}: المقبول ${e.pending.oldProduced - e.pending.oldRejected} ← ${e.pending.newProduced - e.pending.newRejected}، الهالك ${e.pending.oldRejected} ← ${e.pending.newRejected} — ${e.pending.reason}`),
     files.map(([id, title]) => el('div', {}, el('a', { href: '/api/attachments/' + id, download: '' }, 'تنزيل ' + title))), actions);
 }
 
@@ -185,7 +186,7 @@ let filter = { machine: 0, mine: false, text: '' };
 function listView() {
   const results = el('div');
   const draw = () => {
-    const found = entries.filter(e => (!filter.machine || e.machine === filter.machine) && (!filter.mine || needsMe(e)) && (!filter.text || (e.product + ' ' + e.date).includes(filter.text)));
+    const found = entries.filter(e => (!filter.machine || e.machine === filter.machine) && (!filter.mine || needsMe(e)) && (!filter.text || (e.product + ' ' + e.kind + ' ' + e.date).includes(filter.text)));
     results.replaceChildren(el('p', {}, `${found.length} كشف — إجمالي ${money(sum(found.filter(e => !e.void), e => e.value))} جنيه`), ...found.slice(0, 200).map(entryCard));
   };
   const m = machineSelect(seenMachines(), filter.machine, 'كل الماكينات');
@@ -233,7 +234,7 @@ function printReceipt(list, title) {
 function printSheet(e) {
   const sign = ROLES.slice(1).map(r => [r, '', '']);
   printArea(el('div', { class: 'page' }, heading('كشف إنتاج للتوقيع اليدوي'),
-    table(['البند', 'القيمة'], [['القسم / الماكينة', mname(e.machine)], ['التاريخ', e.date], ['الوردية', e.shift], ['المنتج', e.product], [`${unit(e.machine)} المنتج`, e.produced], [`${unit(e.machine)} المرفوض`, e.rejected], ['سعر الوحدة', money(e.price)], ['القيمة', money(e.value) + ' جنيه'], ['ملاحظات', e.notes || '']]),
+    table(['البند', 'القيمة'], [['القسم / الماكينة', mname(e.machine)], ['التاريخ', e.date], ['الوردية', e.shift], ['اسم الموديل', e.product], ['النوع', e.kind], [`الإنتاج المقبول (${unit(e.machine)})`, e.produced - e.rejected], [`الإنتاج الهالك (${unit(e.machine)})`, e.rejected], ['سعر الوحدة', money(e.price)], ['القيمة', money(e.value) + ' جنيه'], ['ملاحظات', e.notes || '']]),
     el('h2', {}, 'العاملون'), table(['العامل', 'النسبة', 'المستحق (جنيه)', 'التوقيع'], e.shares.map(s => [s.name, s.percent + '%', money(s.amount), ''])),
     el('h2', {}, 'الاعتمادات'), table(['الجهة', 'الاسم', 'التوقيع / التاريخ'], sign),
     el('p', {}, e.emergency ? 'إدخال طارئ بواسطة المدير' : '')));
@@ -246,7 +247,7 @@ function reports() {
   const machine = machineSelect(seenMachines(), range.machine, 'كل الماكينات');
   for (const c of [from, to, machine]) c.onchange = () => { range = { from: from.value, to: to.value, machine: +machine.value }; render(); };
   const list = live().filter(e => e.date >= range.from && e.date <= range.to && (!range.machine || e.machine === range.machine)).reverse();
-  const summary = () => table(['الماكينة', 'التاريخ', 'الوردية', 'المنتج', 'كمية مقبولة', 'السعر', 'القيمة', 'المرحلة'], list.map(e => [mname(e.machine), e.date, e.shift, e.product, e.produced - e.rejected, money(e.price), money(e.value), e.stageName]));
+  const summary = () => table(['الماكينة', 'التاريخ', 'الوردية', 'الموديل', 'النوع', 'مقبول', 'هالك', 'السعر', 'القيمة', 'المرحلة'], list.map(e => [mname(e.machine), e.date, e.shift, e.product, e.kind, e.produced - e.rejected, e.rejected, money(e.price), money(e.value), e.stageName]));
   const workers = () => {
     const totals = new Map();
     for (const e of list) for (const s of e.shares) totals.set(s.name, (totals.get(s.name) ?? 0) + Math.round(s.amount * 100));

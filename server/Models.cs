@@ -46,7 +46,8 @@ public class Entry
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public int Machine { get; set; }
     public DateOnly Date { get; set; }
-    public string Product { get; set; } = "";
+    public string Product { get; set; } = ""; // the model name
+    public string Kind { get; set; } = "";    // the model's type
     public string Shift { get; set; } = "";
     public decimal Produced { get; set; } // pairs (جوز)
     public decimal Rejected { get; set; }

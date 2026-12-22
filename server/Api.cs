@@ -11,7 +11,7 @@ namespace Injection;
 public record Login(string? Name, string? Password);
 public record PasswordChange(string? Current, string? Password);
 public record UserInput(string? Name, string? Password, int Role, List<int>? Machines, bool Disabled);
-public record EntryInput(int Machine, DateOnly Date, string? Product, string? Shift, decimal Produced, decimal Rejected, List<Worker>? Workers, string? Notes);
+public record EntryInput(int Machine, DateOnly Date, string? Product, string? Shift, decimal Produced, decimal Rejected, List<Worker>? Workers, string? Notes, string? Kind = null);
 public record Note(string? Reason);
 public record FileInput(string? Name, string? Data); // Data is base64
 public record Proposal(decimal Produced, decimal Rejected, string? Reason, FileInput? Attachment);
@@ -51,7 +51,7 @@ public static class Api
         }
         object View(Database db, Entry e) => new
         {
-            e.Id, e.Machine, e.Date, e.Product, e.Shift, e.Produced, e.Rejected, e.Price, e.Value, e.Notes, e.Stage, e.Void, e.Emergency, e.Payout, e.ProofId, e.Changes,
+            e.Id, e.Machine, e.Date, e.Product, e.Kind, e.Shift, e.Produced, e.Rejected, e.Price, e.Value, e.Notes, e.Stage, e.Void, e.Emergency, e.Payout, e.ProofId, e.Changes,
             Pending = e.Pending(),
             StageName = e.Void ? "ملغى" : Roles.StageName(e.Stage),
             Shares = e.Shares()
@@ -73,15 +73,16 @@ public static class Api
             if (Catalog.Usable(db, n.Machine) is null) throw new ApiError("الماكينة غير موجودة أو موقوفة");
             if (n.Date == default || n.Date > DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1))) throw new ApiError("راجع التاريخ");
             if (!Shifts.Contains(n.Shift)) throw new ApiError("راجع الوردية");
-            var product = Text(n.Product, 100, "المنتج");
+            var product = Text(n.Product, 100, "اسم الموديل");
+            var kind = Text(n.Kind, 100, "النوع");
             Quantities(n.Produced, n.Rejected);
             var workers = (n.Workers ?? new()).Select(w => new Worker(Text(w?.Name, 100, "اسم العامل"), w!.Percent)).ToList();
             if (workers.Count is 0 or > 50 || workers.Any(w => w.Percent <= 0 || w.Percent > 100) || workers.Sum(w => w.Percent) != 100)
                 throw new ApiError("مجموع نسب العاملين يجب أن يساوي 100%");
             if (workers.Select(w => w.Name).Distinct().Count() != workers.Count) throw new ApiError("اسم عامل مكرر");
-            if (db.Entries.Any(x => x.Id != e.Id && !x.Void && x.Machine == n.Machine && x.Date == n.Date && x.Shift == n.Shift && x.Product == product))
+            if (db.Entries.Any(x => x.Id != e.Id && !x.Void && x.Machine == n.Machine && x.Date == n.Date && x.Shift == n.Shift && x.Product == product && x.Kind == kind))
                 throw new ApiError("يوجد كشف لنفس الماكينة والتاريخ والوردية والمنتج", 409);
-            e.Machine = n.Machine; e.Date = n.Date; e.Shift = n.Shift!; e.Product = product;
+            e.Machine = n.Machine; e.Date = n.Date; e.Shift = n.Shift!; e.Product = product; e.Kind = kind;
             e.Produced = n.Produced; e.Rejected = n.Rejected; e.Workers = workers;
             e.Notes = Text(n.Notes, 1000, "الملاحظات", false);
         }
@@ -365,10 +366,10 @@ public static class Api
             }
             var csv = new StringBuilder();
             void Row(params object?[] cells) => csv.AppendLine(string.Join(',', cells.Select(Cell)));
-            Row("القسم", "الماكينة", "التاريخ", "الوردية", "المنتج", "العامل", "النسبة", "المستحق", "قيمة الكشف", "المرحلة", "الصرف");
+            Row("القسم", "الماكينة", "التاريخ", "الوردية", "الموديل", "النوع", "العامل", "النسبة", "المستحق", "قيمة الكشف", "المرحلة", "الصرف");
             foreach (var e in db.Entries.Where(e => !e.Void && me.Sees(e.Machine) && e.Date >= from && e.Date <= to && (machine is null or 0 || e.Machine == machine)).OrderBy(e => e.Date))
                 foreach (var s in e.Shares())
-                    Row(db.Departments.FirstOrDefault(d => d.Id == db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Department)?.Name, db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Name, e.Date.ToString("yyyy-MM-dd"), e.Shift, e.Product, s.Name, s.Percent, s.Amount, e.Value, Roles.StageName(e.Stage),
+                    Row(db.Departments.FirstOrDefault(d => d.Id == db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Department)?.Name, db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Name, e.Date.ToString("yyyy-MM-dd"), e.Shift, e.Product, e.Kind, s.Name, s.Percent, s.Amount, e.Value, Roles.StageName(e.Stage),
                         e.Payout == PayStatus.Paid ? "صرف للأسطى" : e.Payout == PayStatus.Distributed ? "تم التوزيع" : "");
             var bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray();
             return Results.File(bytes, "text/csv; charset=utf-8", $"report-{from:yyyy-MM-dd}-{to:yyyy-MM-dd}.csv");

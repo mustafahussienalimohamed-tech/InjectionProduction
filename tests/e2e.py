@@ -38,7 +38,7 @@ check("non-admin cannot change machines", users["rec"].call("machines", M(1, 1))
 check("non-admin cannot add departments", users["rec"].call("departments", {"name": "x", "unit": "y", "active": True})[0] == 403)
 
 d = datetime.date.today(); d -= datetime.timedelta(days=(d.weekday() - 2) % 7)  # this week's Wednesday
-entry = {"machine": 1, "date": str(d), "product": "حذاء", "shift": "الأولى", "produced": 1000, "rejected": 10, "notes": "",
+entry = {"kind": "رجالي", "machine": 1, "date": str(d), "product": "حذاء", "shift": "الأولى", "produced": 1000, "rejected": 10, "notes": "",
          "workers": [{"name": "أحمد", "percent": 33.33}, {"name": "علي", "percent": 33.33}, {"name": "سعيد", "percent": 33.34}]}
 check("only recorder creates", users["eng"].call("entries", entry)[0] == 403)
 check("machine restriction", users["rec"].call("entries", {**entry, "machine": 3})[0] == 403)
