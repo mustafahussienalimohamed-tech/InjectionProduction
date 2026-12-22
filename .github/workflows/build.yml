@@ -14,15 +14,6 @@ jobs:
           HR_ADMIN_PASSWORD='AdminPassw0rd!!' DataDir=$RUNNER_TEMP/data LoginPerMinute=1000 dotnet bin/Release/net8.0/InjectionServer.dll --urls http://127.0.0.1:5077 &
           for i in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:5077/ && break; sleep 1; done
           ADMIN_PW='AdminPassw0rd!!' python3 ../tests/e2e.py
-  mobile-server:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with: { dotnet-version: 8.0.x }
-      - run: dotnet build mobile-server/Server.csproj -c Release
-      - uses: actions/upload-artifact@v4
-        with: { name: mobile-server-source, path: mobile-server }
   windows:
     runs-on: windows-latest
     steps:
