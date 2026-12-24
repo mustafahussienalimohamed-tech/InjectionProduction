@@ -11,10 +11,12 @@ namespace Injection;
 public record Login(string? Name, string? Password);
 public record PasswordChange(string? Current, string? Password);
 public record UserInput(string? Name, string? Password, int Role, List<int>? Machines, bool Disabled);
-public record EntryInput(int Machine, DateOnly Date, string? Product, string? Shift, decimal Produced, decimal Rejected, List<Worker>? Workers, string? Notes, string? Kind = null);
+public record EntryInput(int Machine, DateOnly Date, string? Product, string? Shift, decimal Produced, decimal Rejected, List<Worker>? Workers, string? Notes, string? Kind = null,
+    string? Master = null, int StageId = 0, decimal Grade1 = 0, decimal Grade2 = 0, decimal Peeling = 0, decimal Repair = 0, decimal Hours = 0);
+public record StageInput(int? Id, string? Name, int Department, decimal Price1, decimal Price2, bool Active);
 public record Note(string? Reason);
 public record FileInput(string? Name, string? Data); // Data is base64
-public record Proposal(decimal Produced, decimal Rejected, string? Reason, FileInput? Attachment);
+public record Proposal(decimal Produced, decimal Rejected, string? Reason, FileInput? Attachment, decimal? Grade1 = null, decimal? Grade2 = null);
 public record Decision(bool Accept, string? Reason);
 public record DepartmentInput(int? Id, string? Name, string? Unit, bool Active);
 public record MachineInput(int? Id, string? Name, int Department, decimal Price, bool Active);
@@ -22,7 +24,6 @@ public record PayInput(int Machine, DateOnly WeekStart);
 
 public static class Api
 {
-    static readonly string[] Shifts = { "الأولى", "الثانية", "الثالثة" };
     static readonly ConcurrentDictionary<string, (int Count, DateTime Until)> failures = new();
 
     public static void Map(WebApplication app, Store store, PasswordHasher<User> hasher)
@@ -51,7 +52,7 @@ public static class Api
         }
         object View(Database db, Entry e) => new
         {
-            e.Id, e.Machine, e.Date, e.Product, e.Kind, e.Shift, e.Produced, e.Rejected, e.Price, e.Value, e.Notes, e.Stage, e.Void, e.Emergency, e.Payout, e.ProofId, e.Changes,
+            e.Id, e.Machine, e.Date, e.Product, e.Kind, e.Version, e.Master, e.StageId, e.Grade1, e.Grade2, e.Price1, e.Price2, e.Peeling, e.Repair, e.Hours, e.Shift, e.Produced, e.Rejected, e.Price, e.Value, e.Notes, e.Stage, e.Void, e.Emergency, e.Payout, e.ProofId, e.Changes,
             Pending = e.Pending(),
             StageName = e.Void ? "ملغى" : Roles.StageName(e.Stage),
             Shares = e.Shares()
@@ -72,18 +73,27 @@ public static class Api
         {
             if (Catalog.Usable(db, n.Machine) is null) throw new ApiError("الماكينة غير موجودة أو موقوفة");
             if (n.Date == default || n.Date > DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1))) throw new ApiError("راجع التاريخ");
-            if (!Shifts.Contains(n.Shift)) throw new ApiError("راجع الوردية");
-            var product = Text(n.Product, 100, "اسم الموديل");
+            var master = Text(n.Master, 100, "اسم أسطى الماكينة");
+            var product = Text(n.Product, 100, "الارتكل");
             var kind = Text(n.Kind, 100, "النوع");
-            Quantities(n.Produced, n.Rejected);
+            var machine = db.Machines.First(m => m.Id == n.Machine);
+            var stage = db.Stages.FirstOrDefault(s => s.Id == n.StageId && s.Active && s.Department == machine.Department)
+                ?? throw new ApiError("اختر مرحلة صحيحة تابعة لقسم الماكينة");
+            if (stage.Price1 <= 0) throw new ApiError("لم يحدد سعر الدرجة الأولى لهذه المرحلة");
+            foreach (var q in new[] { n.Grade1, n.Grade2, n.Peeling, n.Repair })
+                if (q < 0 || q > 1_000_000 || q != decimal.Truncate(q)) throw new ApiError("راجع الكميات: أعداد صحيحة لا تقل عن صفر");
+            if (n.Grade1 + n.Grade2 == 0) throw new ApiError("أدخل كمية الدرجة الأولى أو الثانية");
+            if (n.Hours <= 0 || n.Hours > 24) throw new ApiError("ساعات العمل بين صفر و24");
             var workers = (n.Workers ?? new()).Select(w => new Worker(Text(w?.Name, 100, "اسم العامل"), w!.Percent)).ToList();
             if (workers.Count is 0 or > 50 || workers.Any(w => w.Percent <= 0 || w.Percent > 100) || workers.Sum(w => w.Percent) != 100)
                 throw new ApiError("مجموع نسب العاملين يجب أن يساوي 100%");
             if (workers.Select(w => w.Name).Distinct().Count() != workers.Count) throw new ApiError("اسم عامل مكرر");
-            if (db.Entries.Any(x => x.Id != e.Id && !x.Void && x.Machine == n.Machine && x.Date == n.Date && x.Shift == n.Shift && x.Product == product && x.Kind == kind))
-                throw new ApiError("يوجد كشف لنفس الماكينة والتاريخ والوردية والمنتج", 409);
-            e.Machine = n.Machine; e.Date = n.Date; e.Shift = n.Shift!; e.Product = product; e.Kind = kind;
-            e.Produced = n.Produced; e.Rejected = n.Rejected; e.Workers = workers;
+            if (db.Entries.Any(x => x.Id != e.Id && !x.Void && x.Machine == n.Machine && x.Date == n.Date && x.Master == master && x.StageId == n.StageId && x.Product == product && x.Kind == kind))
+                throw new ApiError("يوجد كشف لنفس الماكينة والتاريخ والأسطى والارتكل والنوع والمرحلة", 409);
+            e.Machine = n.Machine; e.Date = n.Date; e.Shift = ""; e.Product = product; e.Kind = kind;
+            e.Version = 2; e.Master = master; e.StageId = stage.Id; e.Price1 = stage.Price1; e.Price2 = stage.Price2;
+            e.Grade1 = n.Grade1; e.Grade2 = n.Grade2; e.Peeling = n.Peeling; e.Repair = n.Repair; e.Hours = n.Hours;
+            e.Produced = n.Grade1 + n.Grade2; e.Rejected = 0; e.Price = 0; e.Workers = workers;
             e.Notes = Text(n.Notes, 1000, "الملاحظات", false);
         }
         // Returns metadata and bytes; the file is written only after all checks pass.
@@ -171,7 +181,8 @@ public static class Api
         api.MapGet("/catalog", () => store.Read(db => Results.Ok(new
         {
             departments = db.Departments.Select(d => new { d.Id, d.Name, d.Unit, d.Active }),
-            machines = db.Machines.Select(m => new { m.Id, m.Name, m.Department, m.Price, m.Active })
+            machines = db.Machines.Select(m => new { m.Id, m.Name, m.Department, m.Price, m.Active }),
+            stages = db.Stages.Select(s => new { s.Id, s.Name, s.Department, s.Price1, s.Price2, s.Active })
         })));
         // Creates a department (no Id) or updates one. Departments are never deleted, only stopped.
         api.MapPost("/departments", (DepartmentInput n, HttpContext c) => store.Write(db =>
@@ -185,6 +196,20 @@ public static class Api
             d.Name = name; d.Unit = unit; d.Active = n.Active;
             Store.Log(db, me.Name, "department-saved", null, $"{d.Id} {name} unit={unit} active={d.Active}");
             return Results.Ok(new { d.Id });
+        }));
+        api.MapPost("/stages", (StageInput n, HttpContext c) => store.Write(db =>
+        {
+            var me = Require(db, c, Roles.Admin);
+            var name = Text(n.Name, 50, "اسم المرحلة");
+            if (db.Departments.All(x => x.Id != n.Department)) throw new ApiError("القسم غير موجود");
+            if (n.Price1 <= 0 || n.Price1 > 100_000 || n.Price2 < 0 || n.Price2 > 100_000) throw new ApiError("راجع الأسعار: الدرجة الأولى أكبر من صفر");
+            var s = n.Id is null ? null : db.Stages.FirstOrDefault(x => x.Id == n.Id) ?? throw new ApiError("المرحلة غير موجودة", 404);
+            if (db.Stages.Any(x => x != s && x.Department == n.Department && x.Name == name)) throw new ApiError("اسم المرحلة مستخدم في هذا القسم", 409);
+            if (s is null) db.Stages.Add(s = new ProductionStage { Id = db.Stages.Count == 0 ? 1 : db.Stages.Max(x => x.Id) + 1 });
+            var before = $"{s.Name} dept={s.Department} p1={s.Price1} p2={s.Price2} active={s.Active}";
+            s.Name = name; s.Department = n.Department; s.Price1 = n.Price1; s.Price2 = n.Price2; s.Active = n.Active;
+            Store.Log(db, me.Name, "stage-saved", null, $"{s.Id}: {before} => {s.Name} dept={s.Department} p1={s.Price1} p2={s.Price2} active={s.Active}");
+            return Results.Ok(new { s.Id });
         }));
         api.MapPost("/machines", (MachineInput n, HttpContext c) => store.Write(db =>
         {
@@ -212,8 +237,6 @@ public static class Api
             if (!me.Sees(n.Machine)) throw new ApiError("الماكينة غير مخصصة لك", 403);
             var e = new Entry { Emergency = me.Role == Roles.Admin };
             Fill(db, e, n);
-            e.Price = db.Machines.First(m => m.Id == e.Machine).Price;
-            if (e.Price <= 0) throw new ApiError("يجب أن يحدد مدير النظام سعر الماكينة أولاً");
             db.Entries.Add(e);
             Store.Log(db, me.Name, "created", e.Id, e.Emergency ? "إدخال طارئ بواسطة المدير" : "");
             return Results.Ok(new { e.Id });
@@ -225,14 +248,8 @@ public static class Api
             var e = Active(db, me, id);
             if (e.Stage != Roles.Recorder) throw new ApiError("لا يمكن تعديل كشف بعد اعتماد التسجيل", 409);
             if (!me.Sees(n.Machine)) throw new ApiError("الماكينة غير مخصصة لك", 403);
-            var oldMachine = e.Machine;
-            var before = JsonSerializer.Serialize(new { e.Machine, e.Date, e.Shift, e.Product, e.Produced, e.Rejected, e.Workers });
+            var before = JsonSerializer.Serialize(new { e.Machine, e.Date, e.Master, e.Product, e.Kind, e.StageId, e.Grade1, e.Grade2, e.Peeling, e.Repair, e.Hours, e.Produced, e.Rejected, e.Workers });
             Fill(db, e, n);
-            if (e.Machine != oldMachine)
-            {
-                e.Price = db.Machines.First(m => m.Id == e.Machine).Price;
-                if (e.Price <= 0) throw new ApiError("لم يحدد سعر هذه الماكينة");
-            }
             Store.Log(db, me.Name, "edited", e.Id, before);
             return Results.Ok();
         }));
@@ -278,12 +295,24 @@ public static class Api
             var e = Active(db, me, id);
             if (e.Stage != me.Role) throw new ApiError("طلب التعديل متاح في مرحلتك فقط", 403);
             if (e.Pending() is not null) throw new ApiError("يوجد طلب تعديل معلق", 409);
-            Quantities(n.Produced, n.Rejected);
             var change = new Change
             {
                 Actor = me.Name, Utc = DateTime.UtcNow, OldProduced = e.Produced, OldRejected = e.Rejected,
-                NewProduced = n.Produced, NewRejected = n.Rejected, Reason = Text(n.Reason, 1000, "سبب التعديل")
+                OldGrade1 = e.Grade1, OldGrade2 = e.Grade2, Reason = Text(n.Reason, 1000, "سبب التعديل")
             };
+            if (e.Version >= 2)
+            {
+                var g1 = n.Grade1 ?? throw new ApiError("أدخل الدرجة الأولى والثانية");
+                var g2 = n.Grade2 ?? throw new ApiError("أدخل الدرجة الأولى والثانية");
+                if (g1 < 0 || g2 < 0 || g1 + g2 > 1_000_000 || g1 != decimal.Truncate(g1) || g2 != decimal.Truncate(g2) || g1 + g2 == 0)
+                    throw new ApiError("راجع الكميات: أعداد صحيحة لا تقل عن صفر");
+                change.NewGrade1 = g1; change.NewGrade2 = g2; change.NewProduced = g1 + g2; change.NewRejected = 0;
+            }
+            else
+            {
+                Quantities(n.Produced, n.Rejected);
+                change.NewProduced = n.Produced; change.NewRejected = n.Rejected;
+            }
             if (n.Attachment is not null)
             {
                 var file = Decode(n.Attachment, e.Id);
@@ -303,7 +332,7 @@ public static class Api
             var reason = Text(n.Reason, 1000, "سبب الرفض", !n.Accept);
             p.Decider = me.Name; p.DecisionUtc = DateTime.UtcNow; p.DecisionReason = reason;
             p.Status = n.Accept ? "accepted" : "rejected";
-            if (n.Accept) { e.Produced = p.NewProduced; e.Rejected = p.NewRejected; }
+            if (n.Accept) { e.Produced = p.NewProduced; e.Rejected = p.NewRejected; if (e.Version >= 2) { e.Grade1 = p.NewGrade1; e.Grade2 = p.NewGrade2; } }
             Store.Log(db, me.Name, "proposal-" + p.Status, e.Id, reason);
             return Results.Ok();
         }));
@@ -366,10 +395,10 @@ public static class Api
             }
             var csv = new StringBuilder();
             void Row(params object?[] cells) => csv.AppendLine(string.Join(',', cells.Select(Cell)));
-            Row("القسم", "الماكينة", "التاريخ", "الوردية", "الموديل", "النوع", "العامل", "النسبة", "المستحق", "قيمة الكشف", "المرحلة", "الصرف");
+            Row("القسم", "الماكينة", "التاريخ", "الأسطى", "الارتكل", "النوع", "المرحلة", "درجة أولى", "درجة ثانية", "تسليخ", "تصليح", "ساعات العمل", "العامل", "النسبة", "المستحق", "قيمة الكشف", "المرحلة", "الصرف");
             foreach (var e in db.Entries.Where(e => !e.Void && me.Sees(e.Machine) && e.Date >= from && e.Date <= to && (machine is null or 0 || e.Machine == machine)).OrderBy(e => e.Date))
                 foreach (var s in e.Shares())
-                    Row(db.Departments.FirstOrDefault(d => d.Id == db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Department)?.Name, db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Name, e.Date.ToString("yyyy-MM-dd"), e.Shift, e.Product, e.Kind, s.Name, s.Percent, s.Amount, e.Value, Roles.StageName(e.Stage),
+                    Row(db.Departments.FirstOrDefault(d => d.Id == db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Department)?.Name, db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Name, e.Date.ToString("yyyy-MM-dd"), e.Master, e.Product, e.Kind, db.Stages.FirstOrDefault(x => x.Id == e.StageId)?.Name, e.Version >= 2 ? e.Grade1 : e.Produced - e.Rejected, e.Version >= 2 ? e.Grade2 : "", e.Version >= 2 ? e.Peeling : "", e.Version >= 2 ? e.Repair : "", e.Version >= 2 ? e.Hours : "", s.Name, s.Percent, s.Amount, e.Value, Roles.StageName(e.Stage),
                         e.Payout == PayStatus.Paid ? "صرف للأسطى" : e.Payout == PayStatus.Distributed ? "تم التوزيع" : "");
             var bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray();
             return Results.File(bytes, "text/csv; charset=utf-8", $"report-{from:yyyy-MM-dd}-{to:yyyy-MM-dd}.csv");

@@ -33,6 +33,10 @@ public class Change
     public decimal OldRejected { get; set; }
     public decimal NewProduced { get; set; }
     public decimal NewRejected { get; set; }
+    public decimal OldGrade1 { get; set; }
+    public decimal OldGrade2 { get; set; }
+    public decimal NewGrade1 { get; set; }
+    public decimal NewGrade2 { get; set; }
     public string Reason { get; set; } = "";
     public string? AttachmentId { get; set; }
     public string Status { get; set; } = "pending"; // pending | accepted | rejected | cancelled
@@ -51,7 +55,19 @@ public class Entry
     public string Shift { get; set; } = "";
     public decimal Produced { get; set; } // pairs (جوز)
     public decimal Rejected { get; set; }
-    public decimal Price { get; set; }    // price per pair, frozen when the entry is created
+    public decimal Price { get; set; }    // legacy (version 0/1): price per pair, frozen when the entry is created
+    // Version 2 entries are paid by grade: first x Price1 + second x Price2 (prices of the production stage, frozen at creation).
+    // Third grade is waste and is not entered. Produced = Grade1 + Grade2 and Rejected = 0, so totals of accepted output keep working.
+    public int Version { get; set; }
+    public string Master { get; set; } = "";
+    public int StageId { get; set; }
+    public decimal Grade1 { get; set; }
+    public decimal Grade2 { get; set; }
+    public decimal Price1 { get; set; }
+    public decimal Price2 { get; set; }
+    public decimal Peeling { get; set; }  // تسليخ: recorded only
+    public decimal Repair { get; set; }   // تصليح: recorded only
+    public decimal Hours { get; set; }
     public List<Worker> Workers { get; set; } = new();
     public string Notes { get; set; } = "";
     public int Stage { get; set; } = 1;
@@ -61,7 +77,7 @@ public class Entry
     public string? ProofId { get; set; }
     public List<Change> Changes { get; set; } = new();
     public Change? Pending() => Changes.FirstOrDefault(c => c.Status == "pending");
-    public decimal Value => Math.Round((Produced - Rejected) * Price, 2, MidpointRounding.AwayFromZero);
+    public decimal Value => Math.Round(Version >= 2 ? Grade1 * Price1 + Grade2 * Price2 : (Produced - Rejected) * Price, 2, MidpointRounding.AwayFromZero);
 
     // Largest-remainder split in piasters, so worker amounts always add up to Value exactly.
     public List<Share> Shares()
@@ -107,6 +123,17 @@ public class Department
     public bool Active { get; set; } = true;
 }
 
+// A production stage (e.g. men / women) carries the prices of its department's grades.
+public class ProductionStage
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = "";
+    public int Department { get; set; }
+    public decimal Price1 { get; set; }
+    public decimal Price2 { get; set; }
+    public bool Active { get; set; } = true;
+}
+
 public class Machine
 {
     public int Id { get; set; }
@@ -120,6 +147,7 @@ public class Database
 {
     public List<Department> Departments { get; set; } = new();
     public List<Machine> Machines { get; set; } = new();
+    public List<ProductionStage> Stages { get; set; } = new();
     public List<User> Users { get; set; } = new();
     public decimal[] Prices { get; set; } = new decimal[5]; // legacy: migrated into Machines on first start
     public List<Entry> Entries { get; set; } = new();

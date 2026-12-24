@@ -37,19 +37,28 @@ check("non-admin cannot create users", users["rec"].call("users", {"name": "z", 
 check("non-admin cannot change machines", users["rec"].call("machines", M(1, 1))[0] == 403)
 check("non-admin cannot add departments", users["rec"].call("departments", {"name": "x", "unit": "y", "active": True})[0] == 403)
 
-d = datetime.date.today(); d -= datetime.timedelta(days=(d.weekday() - 2) % 7)  # this week's Wednesday
-entry = {"kind": "رجالي", "machine": 1, "date": str(d), "product": "حذاء", "shift": "الأولى", "produced": 1000, "rejected": 10, "notes": "",
+d = datetime.date.today(); d -= datetime.timedelta(days=(d.weekday() - 2) % 7); d -= datetime.timedelta(days=7)  # this week's Wednesday
+check("non-admin cannot add stages", users["rec"].call("stages", {"name": "x", "department": 1, "price1": 1, "price2": 1, "active": True})[0] == 403)
+check("stage needs first-grade price", admin.call("stages", {"name": "x", "department": 1, "price1": 0, "price2": 1, "active": True})[0] == 400)
+s_, r_ = admin.call("stages", {"name": "رجالي", "department": 1, "price1": 10, "price2": 6, "active": True}); check("add stage", s_ == 200, r_); st1 = r_["id"]
+check("duplicate stage rejected", admin.call("stages", {"name": "رجالي", "department": 1, "price1": 10, "price2": 6, "active": True})[0] == 409)
+entry = {"kind": "كاوتش", "machine": 1, "date": str(d), "product": "حذاء", "master": "سعيد", "stageId": st1, "grade1": 900, "grade2": 100, "peeling": 5, "repair": 7, "hours": 8, "notes": "",
          "workers": [{"name": "أحمد", "percent": 33.33}, {"name": "علي", "percent": 33.33}, {"name": "سعيد", "percent": 33.34}]}
 check("only recorder creates", users["eng"].call("entries", entry)[0] == 403)
 check("machine restriction", users["rec"].call("entries", {**entry, "machine": 3})[0] == 403)
 check("percent != 100 rejected", users["rec"].call("entries", {**entry, "workers": [{"name": "a", "percent": 50}]})[0] == 400)
-check("rejected > produced rejected", users["rec"].call("entries", {**entry, "rejected": 2000})[0] == 400)
-check("fractional pairs rejected", users["rec"].call("entries", {**entry, "produced": 10.5})[0] == 400)
+check("negative grade rejected", users["rec"].call("entries", {**entry, "grade2": -1})[0] == 400)
+check("fractional pairs rejected", users["rec"].call("entries", {**entry, "grade1": 10.5})[0] == 400)
+check("both grades zero rejected", users["rec"].call("entries", {**entry, "grade1": 0, "grade2": 0})[0] == 400)
+check("zero hours rejected", users["rec"].call("entries", {**entry, "hours": 0})[0] == 400)
+check("missing master rejected", users["rec"].call("entries", {**entry, "master": ""})[0] == 400)
+check("unknown stage rejected", users["rec"].call("entries", {**entry, "stageId": 99})[0] == 400)
 s, r = users["rec"].call("entries", entry); check("create entry", s == 200, r); eid = r["id"]
 check("duplicate rejected", users["rec"].call("entries", entry)[0] == 409)
 s, lst = users["rec"].call("entries"); e = lst[0]
-check("value = (1000-10)*10 = 9900", e["value"] == 9900, e["value"])
-check("shares sum exactly to value", round(sum(x["amount"] for x in e["shares"]), 2) == 9900.0, e["shares"])
+check("value = 900x10 + 100x6 = 9600", e["value"] == 9600, e["value"])
+check("v2 fields stored", (e["version"], e["master"], e["peeling"], e["repair"], e["hours"]) == (2, "سعيد", 5, 7, 8), e)
+check("shares sum exactly to value", round(sum(x["amount"] for x in e["shares"]), 2) == 9600.0, e["shares"])
 check("recorder only sees own machines", all(x["machine"] in (1, 2) for x in lst))
 check("master cannot approve stage 1", users["master"].call(f"entries/{eid}/approve/1", {})[0] == 403)
 check("recorder submits", users["rec"].call(f"entries/{eid}/approve/1", {})[0] == 200)
@@ -58,12 +67,12 @@ check("recorder cannot edit after submit", users["rec"].call(f"entries/{eid}/edi
 check("engineer cannot skip master", users["eng"].call(f"entries/{eid}/approve/3", {})[0] == 409)
 check("master approves", users["master"].call(f"entries/{eid}/approve/2", {})[0] == 200)
 # change request by engineer
-check("proposal wrong role", users["cost"].call(f"entries/{eid}/proposal", {"produced": 900, "rejected": 0, "reason": "x"})[0] == 403)
-check("proposal needs reason", users["eng"].call(f"entries/{eid}/proposal", {"produced": 900, "rejected": 0, "reason": ""})[0] == 400)
+check("proposal wrong role", users["cost"].call(f"entries/{eid}/proposal", {"grade1": 800, "grade2": 100, "reason": "x"})[0] == 403)
+check("proposal needs reason", users["eng"].call(f"entries/{eid}/proposal", {"grade1": 800, "grade2": 100, "reason": ""})[0] == 400)
 bad = {"name": "a.pdf", "data": base64.b64encode(b"<html>evil").decode()}
-check("non-pdf attachment rejected", users["eng"].call(f"entries/{eid}/proposal", {"produced": 900, "rejected": 0, "reason": "r", "attachment": bad})[0] == 400)
+check("non-pdf attachment rejected", users["eng"].call(f"entries/{eid}/proposal", {"grade1": 800, "grade2": 100, "reason": "r", "attachment": bad})[0] == 400)
 pdf = {"name": "memo.pdf", "data": base64.b64encode(b"%PDF-1.4 test").decode()}
-check("proposal ok", users["eng"].call(f"entries/{eid}/proposal", {"produced": 900, "rejected": 5, "reason": "عد خاطئ", "attachment": pdf})[0] == 200)
+check("proposal ok", users["eng"].call(f"entries/{eid}/proposal", {"grade1": 800, "grade2": 100, "reason": "عد خاطئ", "attachment": pdf})[0] == 200)
 check("engineer approves", users["eng"].call(f"entries/{eid}/approve/3", {})[0] == 200)
 check("costing blocked while pending", users["cost"].call(f"entries/{eid}/approve/4", {})[0] == 409)
 e = users["cost"].call("entries")[1][0]; cid = e["pending"]["id"]; aid = e["pending"]["attachmentId"]
@@ -72,7 +81,7 @@ check("recorder can fetch attachment? (own machine)", users["rec"].call(f"attach
 check("engineer cannot decide", users["eng"].call(f"entries/{eid}/proposal/{cid}/decision", {"accept": True})[0] == 403)
 check("reject needs reason", users["cost"].call(f"entries/{eid}/proposal/{cid}/decision", {"accept": False})[0] == 400)
 check("costing accepts", users["cost"].call(f"entries/{eid}/proposal/{cid}/decision", {"accept": True, "reason": "ok"})[0] == 200)
-e = users["cost"].call("entries")[1][0]; check("quantities updated to 900/5", (e["produced"], e["rejected"]) == (900, 5) and e["value"] == 8950, e)
+e = users["cost"].call("entries")[1][0]; check("grades updated to 800/100", (e["grade1"], e["grade2"]) == (800, 100) and e["value"] == 8600, e)
 check("costing approves", users["cost"].call(f"entries/{eid}/approve/4", {})[0] == 200)
 check("pay before final rejected", users["pay"].call("payouts", {"machine": 1, "weekStart": str(d)})[0] == 409)
 check("payroll approves", users["pay"].call(f"entries/{eid}/approve/5", {})[0] == 200)
@@ -80,7 +89,7 @@ check("hr approves", users["hr"].call(f"entries/{eid}/approve/6", {})[0] == 200)
 check("audit approves", users["audit"].call(f"entries/{eid}/approve/7", {})[0] == 200)
 check("non-wednesday week rejected", users["pay"].call("payouts", {"machine": 1, "weekStart": str(d + datetime.timedelta(days=1))})[0] == 400)
 check("only payroll pays", users["hr"].call("payouts", {"machine": 1, "weekStart": str(d)})[0] == 403)
-s, r = users["pay"].call("payouts", {"machine": 1, "weekStart": str(d)}); check("payout", s == 200 and r["total"] == 8950, r)
+s, r = users["pay"].call("payouts", {"machine": 1, "weekStart": str(d)}); check("payout", s == 200 and r["total"] == 8600, r)
 check("double payout rejected", users["pay"].call("payouts", {"machine": 1, "weekStart": str(d)})[0] == 409)
 check("distribution needs valid file", users["pay"].call(f"entries/{eid}/distribution", bad)[0] == 400)
 check("distribution proof", users["pay"].call(f"entries/{eid}/distribution", pdf)[0] == 200)
@@ -90,7 +99,7 @@ e2 = {**entry, "date": str(d + datetime.timedelta(days=1)), "product": "شبشب
 eid2 = users["rec"].call("entries", e2)[1]["id"]; users["rec"].call(f"entries/{eid2}/approve/1", {})
 check("return needs reason", users["master"].call(f"entries/{eid2}/return", {"reason": ""})[0] == 400)
 check("master returns", users["master"].call(f"entries/{eid2}/return", {"reason": "خطأ"})[0] == 200)
-check("recorder edits returned", users["rec"].call(f"entries/{eid2}/edit", {**e2, "produced": 500})[0] == 200)
+check("recorder edits returned", users["rec"].call(f"entries/{eid2}/edit", {**e2, "grade1": 500})[0] == 200)
 check("recorder voids", users["rec"].call(f"entries/{eid2}/void", {"reason": "تكرار"})[0] == 200)
 check("voided cannot be approved", users["rec"].call(f"entries/{eid2}/approve/1", {})[0] == 409)
 # csv
@@ -113,6 +122,7 @@ check("new password works", C().call("login", {"name": "cost", "password": "New-
 # windows import
 old = {"Prices": [5, 5, 5, 5, 5], "Entries": [{"Id": "abc", "Machine": 2, "Date": str(d), "Product": "قديم", "Shift": "الأولى", "Produced": 100, "Rejected": 0, "Price": 5, "Workers": [{"Name": "منى", "Percent": 100}], "Stage": 7, "Notes": "", "History": "h", "Payout": ""}]}
 s, r = admin.call("import/windows", old); check("import", s == 200 and r["added"] == 1, r)
+imp = [x for x in admin.call("entries")[1] if x["id"] == "win-abc"][0]; check("legacy entry keeps its old value", imp["version"] == 0 and imp["value"] == 500, imp)
 check("import idempotent", admin.call("import/windows", old)[1]["skipped"] == 1)
 check("import garbage", admin.call("import/windows", {"x": 1})[0] == 400)
 # departments and machines
@@ -124,12 +134,15 @@ check("duplicate machine name in dept rejected", admin.call("machines", {"name":
 check("user assigned to new machine", admin.call("users", {"name": "printrec", "password": PW, "role": 1, "machines": [pm]})[0] == 200)
 check("unknown machine in user rejected", admin.call("users", {"name": "bad", "password": PW, "role": 1, "machines": [77]})[0] == 400)
 pr = C(); pr.call("login", {"name": "printrec", "password": PW})
-pe = {**entry, "machine": pm, "product": "قميص", "produced": 400, "rejected": 0, "date": str(d)}
+s_, r_ = admin.call("stages", {"name": "حريمي", "department": pd, "price1": 2.5, "price2": 1, "active": True}); check("add stage in printing", s_ == 200, r_); pst = r_["id"]
+check("stage of another department rejected", users["rec"].call("entries", {**entry, "stageId": pst, "product": "س"})[0] == 400)
+pe = {**entry, "machine": pm, "product": "قميص", "grade1": 400, "grade2": 0, "stageId": pst, "date": str(d)}
 check("recorder limited to its machine", pr.call("entries", {**entry, "machine": 1})[0] == 403)
 s, r_ = pr.call("entries", pe); check("entry on printing machine", s == 200, r_)
 e = [x for x in pr.call("entries")[1] if x["machine"] == pm][0]; check("printing value = 400 x 2.5", e["value"] == 1000, e)
-admin.call("machines", {"id": pm, "name": "طابعة 1", "department": pd, "price": 9, "active": True})
-e = [x for x in pr.call("entries")[1] if x["machine"] == pm][0]; check("price change keeps old entry value", e["value"] == 1000)
+check("stage prices frozen on entry", (e["price1"], e["price2"]) == (2.5, 1), e)
+admin.call("stages", {"id": pst, "name": "حريمي", "department": pd, "price1": 9, "price2": 1, "active": True})
+e = [x for x in pr.call("entries")[1] if x["machine"] == pm][0]; check("stage price change keeps old entry value", e["value"] == 1000)
 s, csv = admin.call(f"report.csv?from={d}&to={d + datetime.timedelta(days=6)}&machine={pm}"); check("csv has department+machine name", "الطباعة".encode() in csv and "طابعة 1".encode() in csv)
 admin.call("machines", {"id": pm, "name": "طابعة 1", "department": pd, "price": 9, "active": False})
 check("stopped machine rejects new entries", pr.call("entries", {**pe, "product": "آخر"})[0] == 400)
@@ -141,7 +154,7 @@ check("stopped department rejects new entries", pr.call("entries", {**pe, "produ
 ae = {**entry, "date": str(d + datetime.timedelta(days=3)), "product": "طارئ"}
 s_, r_ = admin.call("entries", ae); check("admin creates emergency entry", s_ == 200, r_); aid = r_["id"]
 e = [x for x in admin.call("entries")[1] if x["id"] == aid][0]; check("flagged emergency, stage 1", e["emergency"] and e["stage"] == 1)
-check("admin edits stage-1 entry", admin.call(f"entries/{aid}/edit", {**ae, "produced": 700})[0] == 200)
+check("admin edits stage-1 entry", admin.call(f"entries/{aid}/edit", {**ae, "grade1": 700})[0] == 200)
 check("admin cannot approve it", admin.call(f"entries/{aid}/approve/1", {})[0] == 403)
 check("recorder can still submit it", users["rec"].call(f"entries/{aid}/approve/1", {})[0] == 200)
 check("emergency logged", any("طارئ" in h["detail"] for h in admin.call(f"entries/{aid}/history")[1]))

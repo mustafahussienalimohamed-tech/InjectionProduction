@@ -3,7 +3,7 @@ const ROLES = ['مدير النظام', 'مشرف التسجيل', 'أسطى ا�
 const SHIFTS = ['الأولى', 'الثانية', 'الثالثة'];
 const ACTIONS = { created: 'إنشاء', edited: 'تعديل', voided: 'إلغاء', approved: 'اعتماد', returned: 'إرجاع', proposed: 'طلب تعديل', 'proposal-accepted': 'قبول التعديل', 'proposal-rejected': 'رفض التعديل', paid: 'صرف', distributed: 'إثبات توزيع', imported: 'استيراد', 'user-saved': 'حفظ مستخدم', 'prices-changed': 'تغيير الأسعار', 'password-changed': 'تغيير كلمة المرور', 'admin-created': 'إنشاء المدير' };
 const $ = id => document.getElementById(id);
-let me = null, catalog = { departments: [], machines: [] }, entries = [], page = 'dashboard', editing = null;
+let me = null, catalog = { departments: [], machines: [], stages: [] }, entries = [], page = 'dashboard', editing = null;
 
 // DOM builder: text is always inserted as text nodes, never as HTML.
 function el(tag, props = {}, ...kids) {
@@ -30,6 +30,8 @@ const mach = id => catalog.machines.find(m => m.id === id);
 const deptOf = id => catalog.departments.find(d => d.id === mach(id)?.department);
 const mname = id => mach(id) ? `${deptOf(id)?.name ?? ''} — ${mach(id).name}` : 'ماكينة ' + id;
 const unit = id => deptOf(id)?.unit ?? 'جوز';
+const stageName = id => catalog.stages.find(x => x.id === id)?.name ?? '';
+const stagesFor = machineId => catalog.stages.filter(x => x.active && x.department === mach(machineId)?.department);
 const visible = m => !me.machines.length || me.machines.includes(m.id);
 const usable = m => m.active && catalog.departments.find(d => d.id === m.department)?.active;
 // Machines the user can record on, and machines to show in reports (also stopped ones that have entries).
@@ -119,16 +121,25 @@ function dashboard() {
 function entryForm() {
   const e = editing;
   const machine = machineSelect(myMachines(), e?.machine);
-  const pLabel = el('span'), rLabel = el('span');
-  const unitLabels = () => { const u = unit(+machine.value); pLabel.textContent = `الإنتاج المقبول (${u})`; rLabel.textContent = `الإنتاج الهالك (${u})`; };
-  machine.addEventListener('change', unitLabels); unitLabels();
+  const stage = el('select');
+  const num = (v = '') => el('input', { type: 'number', min: 0, step: 1, required: true, value: v });
+  const g1 = num(e ? (e.version >= 2 ? e.grade1 : e.produced - e.rejected) : ''), g2 = num(e?.version >= 2 ? e.grade2 : 0), peel = num(e?.peeling ?? 0), repair = num(e?.repair ?? 0);
+  const hours = el('input', { type: 'number', min: 0.5, max: 24, step: 0.5, required: true, value: e?.hours || '' });
   const date = el('input', { type: 'date', required: true, max: today(), value: e?.date ?? today() });
-  const shift = select(SHIFTS.map(s => [s, s]), e?.shift);
+  const master = el('input', { required: true, maxLength: 100, value: e?.master ?? '' });
   const product = el('input', { required: true, maxLength: 100, value: e?.product ?? '' });
   const kind = el('input', { required: true, maxLength: 100, value: e?.kind ?? '' });
-  const produced = el('input', { type: 'number', min: 0, step: 1, required: true, value: e ? e.produced - e.rejected : '' }); // accepted
-  const rejected = el('input', { type: 'number', min: 0, step: 1, required: true, value: e?.rejected ?? 0 });
   const notes = el('input', { maxLength: 1000, value: e?.notes ?? '' });
+  const l1 = el('span'), l2 = el('span'), l3 = el('span'), l4 = el('span'), preview = el('b');
+  const refresh = () => {
+    const u = unit(+machine.value), st = catalog.stages.find(x => x.id === +stage.value);
+    l1.textContent = `درجة أولى (${u})`; l2.textContent = `درجة تانية (${u})`; l3.textContent = `تسليخ (${u})`; l4.textContent = `تصليح (${u})`;
+    preview.textContent = st ? `القيمة: ${money(+g1.value * st.price1 + +g2.value * st.price2)} جنيه (أولى ${money(st.price1)} | تانية ${money(st.price2)})` : 'اختر المرحلة لعرض الأسعار';
+  };
+  const fillStages = () => { const keep = stage.value; stage.replaceChildren(...stagesFor(+machine.value).map(x => el('option', { value: x.id }, x.name))); if (keep) stage.value = keep; refresh(); };
+  if (e?.stageId) stage.value = e.stageId;
+  machine.addEventListener('change', fillStages); stage.addEventListener('change', refresh); g1.addEventListener('input', refresh); g2.addEventListener('input', refresh);
+  fillStages(); if (e?.stageId && [...stage.options].some(o => +o.value === e.stageId)) { stage.value = e.stageId; refresh(); }
   const workers = el('div');
   const total = el('b');
   const count = () => { total.textContent = 'مجموع النسب: ' + sum([...workers.children], r => Number(r.children[1].value)) + '%'; };
@@ -138,11 +149,11 @@ function entryForm() {
     workers.append(row); count();
   };
   (e?.workers ?? e?.shares ?? [{}]).forEach(addWorker);
-  return el('section', {}, el('h2', {}, e ? 'تعديل كشف' : 'تسجيل كشف إنتاج يومي'), el('form', { onsubmit: ev => {
+  return el('section', {}, el('h2', {}, e ? 'تعديل كشف' : 'تسجيل كشف إنتاج'), el('form', { onsubmit: ev => {
     ev.preventDefault();
-    const body = { machine: +machine.value, date: date.value, shift: shift.value, product: product.value, kind: kind.value, produced: +produced.value + +rejected.value, rejected: +rejected.value, notes: notes.value, workers: [...workers.children].map(r => ({ name: r.children[0].value, percent: +r.children[1].value })) };
+    const body = { machine: +machine.value, date: date.value, master: master.value, product: product.value, kind: kind.value, stageId: +stage.value, grade1: +g1.value, grade2: +g2.value, peeling: +peel.value, repair: +repair.value, hours: +hours.value, notes: notes.value, workers: [...workers.children].map(r => ({ name: r.children[0].value, percent: +r.children[1].value })) };
     run(async () => { await api(e ? `entries/${e.id}/edit` : 'entries', body); editing = null; page = 'list'; await reload(); }, 'تم الحفظ. اعتمد الكشف من قائمة الكشوف لإرساله.');
-  } }, el('div', { class: 'grid' }, field('الماكينة', machine), field('التاريخ', date), field('الوردية', shift), field('اسم الموديل', product), field('النوع', kind), field(pLabel, produced), field(rLabel, rejected), field('ملاحظات', notes)), el('h2', {}, 'العاملون ونسبهم'), workers, el('div', { class: 'row' }, el('button', { type: 'button', class: 'alt', onclick: () => addWorker() }, 'إضافة عامل'), total), el('button', {}, 'حفظ الكشف')));
+  } }, el('div', { class: 'grid' }, field('الماكينة', machine), field('التاريخ', date), field('اسم أسطى الماكينة', master), field('الارتكل', product), field('النوع', kind), field('المرحلة', stage), field(l1, g1), field(l2, g2), field(l3, peel), field(l4, repair), field('ساعات العمل', hours), field('ملاحظات', notes)), el('p', {}, preview), el('h2', {}, 'العاملون ونسبهم'), workers, el('div', { class: 'row' }, el('button', { type: 'button', class: 'alt', onclick: () => addWorker() }, 'إضافة عامل'), total), el('button', {}, 'حفظ الكشف')));
 }
 
 function entryCard(e) {
@@ -157,10 +168,11 @@ function entryCard(e) {
     }
     if (e.stage === me.role && me.role > 1) add('إرجاع للتسجيل', async () => { const r = await askReason('إرجاع الكشف للتسجيل'); if (r !== null) await act(`${url}/return`, { reason: r }, 'تم الإرجاع'); }, 'alt');
     if ((me.role === 3 || me.role === 4) && e.stage === me.role && !e.pending) add('طلب تعديل الكميات', async () => {
-      const p = el('input', { type: 'number', min: 0, step: 1, required: true, value: e.produced - e.rejected }), r = el('input', { type: 'number', min: 0, step: 1, required: true, value: e.rejected });
+      const v2 = e.version >= 2;
+      const p = el('input', { type: 'number', min: 0, step: 1, required: true, value: v2 ? e.grade1 : e.produced - e.rejected }), r = el('input', { type: 'number', min: 0, step: 1, required: true, value: v2 ? e.grade2 : e.rejected });
       const reason = el('textarea', { required: true, maxLength: 1000 }), file = el('input', { type: 'file', accept: '.pdf,.jpg,.jpeg,.png' });
-      if (!await ask('طلب تعديل', field(`الإنتاج المقبول (${unit(e.machine)})`, p), field(`الإنتاج الهالك (${unit(e.machine)})`, r), field('السبب', reason), field('مذكرة مرفقة (اختياري)', file))) return;
-      await act(`${url}/proposal`, { produced: +p.value + +r.value, rejected: +r.value, reason: reason.value, attachment: file.files[0] ? await readFile(file.files[0]) : null }, 'تم تسجيل الطلب');
+      if (!await ask('طلب تعديل', field(`${v2 ? 'درجة أولى' : 'الإنتاج المقبول'} (${unit(e.machine)})`, p), field(`${v2 ? 'درجة تانية' : 'الإنتاج الهالك'} (${unit(e.machine)})`, r), field('السبب', reason), field('مذكرة مرفقة (اختياري)', file))) return;
+      await act(`${url}/proposal`, { ...(v2 ? { grade1: +p.value, grade2: +r.value } : { produced: +p.value + +r.value, rejected: +r.value }), reason: reason.value, attachment: file.files[0] ? await readFile(file.files[0]) : null }, 'تم تسجيل الطلب');
     }, 'alt');
     if (me.role === 4 && e.stage === 4 && e.pending) for (const accept of [true, false]) add(accept ? 'قبول التعديل' : 'رفض التعديل', async () => { const r = await askReason(accept ? 'قبول التعديل' : 'رفض التعديل', !accept); if (r !== null) await act(`${url}/proposal/${e.pending.id}/decision`, { accept, reason: r }, 'تم تسجيل القرار'); }, accept ? '' : 'danger');
     if (me.role === 5 && e.payout === 'paid') add('إثبات التوزيع', async () => {
@@ -174,11 +186,16 @@ function entryCard(e) {
 
   const files = [...e.changes.filter(c => c.attachmentId).map(c => [c.attachmentId, 'مذكرة التعديل']), e.proofId && [e.proofId, 'كشف التوزيع الموقع']].filter(Boolean);
   return el('div', { class: 'card' + (needsMe(e) ? ' mine' : '') + (e.void ? ' void' : '') },
-    el('b', {}, `${mname(e.machine)} | ${e.date} | وردية ${e.shift} | ${e.product} — ${e.kind}`), ' ', el('span', { class: 'tag' }, e.stageName), e.emergency && el('span', { class: 'tag' }, 'إدخال طارئ بواسطة المدير'), e.payout && el('span', { class: 'tag' }, e.payout === 'paid' ? 'صرف للأسطى — بانتظار التوزيع' : 'تم التوزيع'),
-    el('div', {}, `مقبول ${e.produced - e.rejected} ${unit(e.machine)} × ${money(e.price)} = ${money(e.value)} جنيه | هالك ${e.rejected}`),
+    el('b', {}, `${mname(e.machine)} | ${e.date} | ${e.product} — ${e.kind}${e.version >= 2 ? ' | ' + stageName(e.stageId) : ''}`), ' ', el('span', { class: 'tag' }, e.stageName), e.emergency && el('span', { class: 'tag' }, 'إدخال طارئ بواسطة المدير'), e.payout && el('span', { class: 'tag' }, e.payout === 'paid' ? 'صرف للأسطى — بانتظار التوزيع' : 'تم التوزيع'),
+    el('div', {}, e.version >= 2
+      ? `درجة أولى ${e.grade1} × ${money(e.price1)} + درجة تانية ${e.grade2} × ${money(e.price2)} = ${money(e.value)} جنيه`
+      : `مقبول ${e.produced - e.rejected} ${unit(e.machine)} × ${money(e.price)} = ${money(e.value)} جنيه | هالك ${e.rejected}`),
+    e.version >= 2 && el('div', {}, `الأسطى: ${e.master} | تسليخ ${e.peeling} | تصليح ${e.repair} | ساعات العمل ${e.hours}`),
     el('div', {}, e.shares.map(s => `${s.name} ${s.percent}%: ${money(s.amount)}`).join(' | ')),
     e.notes && el('div', {}, 'ملاحظات: ' + e.notes),
-    e.pending && el('p', {}, `طلب معلق من ${e.pending.actor}: المقبول ${e.pending.oldProduced - e.pending.oldRejected} ← ${e.pending.newProduced - e.pending.newRejected}، الهالك ${e.pending.oldRejected} ← ${e.pending.newRejected} — ${e.pending.reason}`),
+    e.pending && el('p', {}, e.version >= 2
+      ? `طلب معلق من ${e.pending.actor}: درجة أولى ${e.pending.oldGrade1} ← ${e.pending.newGrade1}، درجة تانية ${e.pending.oldGrade2} ← ${e.pending.newGrade2} — ${e.pending.reason}`
+      : `طلب معلق من ${e.pending.actor}: المقبول ${e.pending.oldProduced - e.pending.oldRejected} ← ${e.pending.newProduced - e.pending.newRejected}، الهالك ${e.pending.oldRejected} ← ${e.pending.newRejected} — ${e.pending.reason}`),
     files.map(([id, title]) => el('div', {}, el('a', { href: '/api/attachments/' + id, download: '' }, 'تنزيل ' + title))), actions);
 }
 
@@ -186,7 +203,7 @@ let filter = { machine: 0, mine: false, text: '' };
 function listView() {
   const results = el('div');
   const draw = () => {
-    const found = entries.filter(e => (!filter.machine || e.machine === filter.machine) && (!filter.mine || needsMe(e)) && (!filter.text || (e.product + ' ' + e.kind + ' ' + e.date).includes(filter.text)));
+    const found = entries.filter(e => (!filter.machine || e.machine === filter.machine) && (!filter.mine || needsMe(e)) && (!filter.text || (e.product + ' ' + e.kind + ' ' + (e.master ?? '') + ' ' + e.date).includes(filter.text)));
     results.replaceChildren(el('p', {}, `${found.length} كشف — إجمالي ${money(sum(found.filter(e => !e.void), e => e.value))} جنيه`), ...found.slice(0, 200).map(entryCard));
   };
   const m = machineSelect(seenMachines(), filter.machine, 'كل الماكينات');
@@ -234,7 +251,7 @@ function printReceipt(list, title) {
 function printSheet(e) {
   const sign = ROLES.slice(1).map(r => [r, '', '']);
   printArea(el('div', { class: 'page' }, heading('كشف إنتاج للتوقيع اليدوي'),
-    table(['البند', 'القيمة'], [['القسم / الماكينة', mname(e.machine)], ['التاريخ', e.date], ['الوردية', e.shift], ['اسم الموديل', e.product], ['النوع', e.kind], [`الإنتاج المقبول (${unit(e.machine)})`, e.produced - e.rejected], [`الإنتاج الهالك (${unit(e.machine)})`, e.rejected], ['سعر الوحدة', money(e.price)], ['القيمة', money(e.value) + ' جنيه'], ['ملاحظات', e.notes || '']]),
+    table(['البند', 'القيمة'], [['القسم / الماكينة', mname(e.machine)], ['التاريخ', e.date], ...(e.version >= 2 ? [['اسم أسطى الماكينة', e.master], ['الارتكل', e.product], ['النوع', e.kind], ['المرحلة', stageName(e.stageId)], [`درجة أولى (${unit(e.machine)}) × ${money(e.price1)}`, e.grade1], [`درجة تانية (${unit(e.machine)}) × ${money(e.price2)}`, e.grade2], ['تسليخ', e.peeling], ['تصليح', e.repair], ['ساعات العمل', e.hours]] : [['الوردية', e.shift], ['الارتكل', e.product], ['النوع', e.kind], [`الإنتاج المقبول (${unit(e.machine)})`, e.produced - e.rejected], [`الإنتاج الهالك (${unit(e.machine)})`, e.rejected], ['سعر الوحدة', money(e.price)]]), ['القيمة', money(e.value) + ' جنيه'], ['ملاحظات', e.notes || '']]),
     el('h2', {}, 'العاملون'), table(['العامل', 'النسبة', 'المستحق (جنيه)', 'التوقيع'], e.shares.map(s => [s.name, s.percent + '%', money(s.amount), ''])),
     el('h2', {}, 'الاعتمادات'), table(['الجهة', 'الاسم', 'التوقيع / التاريخ'], sign),
     el('p', {}, e.emergency ? 'إدخال طارئ بواسطة المدير' : '')));
@@ -247,7 +264,7 @@ function reports() {
   const machine = machineSelect(seenMachines(), range.machine, 'كل الماكينات');
   for (const c of [from, to, machine]) c.onchange = () => { range = { from: from.value, to: to.value, machine: +machine.value }; render(); };
   const list = live().filter(e => e.date >= range.from && e.date <= range.to && (!range.machine || e.machine === range.machine)).reverse();
-  const summary = () => table(['الماكينة', 'التاريخ', 'الوردية', 'الموديل', 'النوع', 'مقبول', 'هالك', 'السعر', 'القيمة', 'المرحلة'], list.map(e => [mname(e.machine), e.date, e.shift, e.product, e.kind, e.produced - e.rejected, e.rejected, money(e.price), money(e.value), e.stageName]));
+  const summary = () => table(['الماكينة', 'التاريخ', 'الأسطى', 'الارتكل', 'النوع', 'المرحلة', 'درجة أولى', 'درجة تانية', 'تسليخ', 'تصليح', 'ساعات', 'القيمة', 'حالة الاعتماد'], list.map(e => [mname(e.machine), e.date, e.master || '', e.product, e.kind, stageName(e.stageId), e.version >= 2 ? e.grade1 : e.produced - e.rejected, e.version >= 2 ? e.grade2 : '', e.version >= 2 ? e.peeling : '', e.version >= 2 ? e.repair : '', e.version >= 2 ? e.hours : '', money(e.value), e.stageName]));
   const workers = () => {
     const totals = new Map();
     for (const e of list) for (const s of e.shares) totals.set(s.name, (totals.get(s.name) ?? 0) + Math.round(s.amount * 100));
@@ -266,14 +283,17 @@ function admin() {
   run(loadUsers);
   // Departments and machines: added here, never deleted (old entries keep pointing at them), only stopped.
   const dId = { v: null }, dName = el('input', { maxLength: 50, required: true }), dUnit = el('input', { maxLength: 20, required: true, value: 'قطعة' }), dActive = el('input', { type: 'checkbox', checked: true });
-  const mId = { v: null }, mName = el('input', { maxLength: 50, required: true }), mDept = el('select', {}, catalog.departments.map(d => el('option', { value: d.id }, d.name))), mPrice = el('input', { type: 'number', min: 0, step: 'any', required: true }), mActive = el('input', { type: 'checkbox', checked: true });
+  const mId = { v: null }, mName = el('input', { maxLength: 50, required: true }), mDept = el('select', {}, catalog.departments.map(d => el('option', { value: d.id }, d.name))), mPrice = el('input', { type: 'number', min: 0, step: 'any' }), mActive = el('input', { type: 'checkbox', checked: true });
   const clear = () => { dId.v = mId.v = null; dName.value = mName.value = mPrice.value = ''; dActive.checked = mActive.checked = true; };
   const deptTable = table(['القسم', 'وحدة القياس', 'الحالة', ''], catalog.departments.map(d => [d.name, d.unit, d.active ? 'يعمل' : 'موقوف', button('تعديل', async () => { dId.v = d.id; dName.value = d.name; dUnit.value = d.unit; dActive.checked = d.active; dName.closest('form').scrollIntoView({ block: 'center', behavior: 'smooth' }); toast('عدّل البيانات ثم اضغط حفظ'); }, 'alt')]));
-  const machTable = table(['الماكينة', 'القسم', 'السعر للوحدة', 'الحالة', ''], catalog.machines.map(m => [m.name, catalog.departments.find(d => d.id === m.department)?.name, m.price ? money(m.price) : 'غير محدد', m.active ? 'تعمل' : 'موقوفة', button('تعديل', async () => { mId.v = m.id; mName.value = m.name; mDept.value = m.department; mPrice.value = m.price; mActive.checked = m.active; mName.closest('form').scrollIntoView({ block: 'center', behavior: 'smooth' }); toast('عدّل البيانات ثم اضغط حفظ'); }, 'alt')]));
+  const sId = { v: null }, sName = el('input', { maxLength: 50, required: true }), sDept = el('select', {}, catalog.departments.map(d => el('option', { value: d.id }, d.name))), sP1 = el('input', { type: 'number', min: 0.01, step: 'any', required: true }), sP2 = el('input', { type: 'number', min: 0, step: 'any', required: true }), sActive = el('input', { type: 'checkbox', checked: true });
+  const stageTable = table(['المرحلة', 'القسم', 'سعر الدرجة الأولى', 'سعر الدرجة التانية', 'الحالة', ''], catalog.stages.map(x => [x.name, catalog.departments.find(d => d.id === x.department)?.name, money(x.price1), money(x.price2), x.active ? 'تعمل' : 'موقوفة', button('تعديل', async () => { sId.v = x.id; sName.value = x.name; sDept.value = x.department; sP1.value = x.price1; sP2.value = x.price2; sActive.checked = x.active; sName.closest('form').scrollIntoView({ block: 'center', behavior: 'smooth' }); toast('عدّل البيانات ثم اضغط حفظ'); }, 'alt')]));
+  const machTable = table(['الماكينة', 'القسم', 'سعر قديم', 'الحالة', ''], catalog.machines.map(m => [m.name, catalog.departments.find(d => d.id === m.department)?.name, m.price ? money(m.price) : 'غير محدد', m.active ? 'تعمل' : 'موقوفة', button('تعديل', async () => { mId.v = m.id; mName.value = m.name; mDept.value = m.department; mPrice.value = m.price; mActive.checked = m.active; mName.closest('form').scrollIntoView({ block: 'center', behavior: 'smooth' }); toast('عدّل البيانات ثم اضغط حفظ'); }, 'alt')]));
   const file = el('input', { type: 'file', accept: '.json' });
   return [
     el('section', {}, el('h2', {}, 'الأقسام'), el('form', { onsubmit: ev => { ev.preventDefault(); run(async () => { await api('departments', { id: dId.v, name: dName.value, unit: dUnit.value, active: dActive.checked }); clear(); await reload(); }, 'تم حفظ القسم'); } }, el('div', { class: 'grid' }, field('اسم القسم (مثل: الطباعة)', dName), field('وحدة القياس (قطعة، جوز، متر...)', dUnit), field('يعمل', dActive)), el('button', {}, 'حفظ القسم')), deptTable),
-    el('section', {}, el('h2', {}, 'الماكينات وأسعارها'), el('p', {}, 'تغيير السعر يسري على الكشوف الجديدة فقط. الماكينة الموقوفة لا تقبل كشوفاً جديدة وتبقى كشوفها القديمة.'), el('form', { onsubmit: ev => { ev.preventDefault(); run(async () => { await api('machines', { id: mId.v, name: mName.value, department: +mDept.value, price: +mPrice.value, active: mActive.checked }); clear(); await reload(); }, 'تم حفظ الماكينة'); } }, el('div', { class: 'grid' }, field('اسم الماكينة', mName), field('القسم', mDept), field('سعر الوحدة (جنيه)', mPrice), field('تعمل', mActive)), el('button', {}, 'حفظ الماكينة')), machTable),
+    el('section', {}, el('h2', {}, 'المراحل وأسعارها'), el('p', {}, 'المرحلة (مثل رجالي، حريمي) لها سعر للدرجة الأولى وسعر للدرجة التانية، والدرجة التالتة هالك ولا تُدفع. تغيير السعر يسري على الكشوف الجديدة فقط.'), el('form', { onsubmit: ev => { ev.preventDefault(); run(async () => { await api('stages', { id: sId.v, name: sName.value, department: +sDept.value, price1: +sP1.value, price2: +sP2.value, active: sActive.checked }); sId.v = null; sName.value = sP1.value = sP2.value = ''; sActive.checked = true; await reload(); }, 'تم حفظ المرحلة'); } }, el('div', { class: 'grid' }, field('اسم المرحلة', sName), field('القسم', sDept), field('سعر الدرجة الأولى (جنيه)', sP1), field('سعر الدرجة التانية (جنيه)', sP2), field('تعمل', sActive)), el('button', {}, 'حفظ المرحلة')), stageTable),
+    el('section', {}, el('h2', {}, 'الماكينات'), el('p', {}, 'الماكينة الموقوفة لا تقبل كشوفاً جديدة وتبقى كشوفها القديمة. الأسعار الحالية للكشوف الجديدة في جدول المراحل.'), el('form', { onsubmit: ev => { ev.preventDefault(); run(async () => { await api('machines', { id: mId.v, name: mName.value, department: +mDept.value, price: +mPrice.value, active: mActive.checked }); clear(); await reload(); }, 'تم حفظ الماكينة'); } }, el('div', { class: 'grid' }, field('اسم الماكينة', mName), field('القسم', mDept), field('سعر قديم (للكشوف القديمة فقط)', mPrice), field('تعمل', mActive)), el('button', {}, 'حفظ الماكينة')), machTable),
     el('section', {}, el('h2', {}, 'المستخدمون'), el('form', { onsubmit: ev => { ev.preventDefault(); run(async () => { await api('users', { name: name.value, password: pass.value, role: +role.value, disabled: disabled.checked, machines: machines.filter(c => c.checked).map(c => +c.value) }); pass.value = ''; await loadUsers(); }, 'تم حفظ المستخدم'); } }, el('div', { class: 'grid' }, field('اسم المستخدم', name), field('كلمة المرور (اتركها فارغة للإبقاء)', pass), field('الدور', role), field('موقوف', disabled)), el('div', { class: 'row' }, 'الماكينات (بدون اختيار = الكل):', machines.map((c, i) => el('label', {}, mname(catalog.machines[i].id), c))), el('button', {}, 'حفظ المستخدم')), users),
     el('section', {}, el('h2', {}, 'استيراد بيانات برنامج Windows القديم'), el('p', {}, 'اختر الملف data.json من %LOCALAPPDATA%\\InjectionProduction. الكشوف المكررة يتم تجاهلها.'), el('div', { class: 'row' }, file, button('استيراد', async () => { if (!file.files[0]) throw Error('اختر الملف'); const r = await api('import/windows', JSON.parse((await file.files[0].text()).replace(/^\uFEFF/, ''))); await reload(); toast(`تم استيراد ${r.added} وتجاهل ${r.skipped}`); })))
   ];
