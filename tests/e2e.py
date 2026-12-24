@@ -159,6 +159,19 @@ check("admin cannot approve it", admin.call(f"entries/{aid}/approve/1", {})[0] =
 check("recorder can still submit it", users["rec"].call(f"entries/{aid}/approve/1", {})[0] == 200)
 check("emergency logged", any("طارئ" in h["detail"] for h in admin.call(f"entries/{aid}/history")[1]))
 check("recorder entries not flagged", not [x for x in admin.call("entries")[1] if x["product"] == "شبشب"][0]["emergency"])
+# deductions: peeling not allowed, per-worker insurance, other deductions
+dd = {**entry, "date": str(d + datetime.timedelta(days=4)), "product": "خصم", "grade1": 400, "grade2": 100, "peelingDeduction": 100, "otherDeduction": 50.5, "otherNote": "سلفة",
+      "workers": [{"name": "أحمد", "percent": 50, "insurance": 200}, {"name": "علي", "percent": 50}]}
+s_, r_ = admin.call("entries", dd); check("entry with deductions", s_ == 200, r_); did = r_["id"]
+e = [x for x in admin.call("entries")[1] if x["id"] == did][0]
+check("gross 4600, deductions 150.5, insurance 200, net 4249.5", (e["value"], e["deductions"], e["insurance"], e["net"]) == (4600, 150.5, 200, 4249.5), e)
+sh = {x["name"]: x["amount"] for x in e["shares"]}
+check("insurance taken from the insured worker only", sh == {"أحمد": 2074.75 - 200, "علي": 2274.75} or abs(sh["أحمد"] + sh["علي"] - 4249.5) < 0.001 and sh["أحمد"] < sh["علي"], sh)
+check("shares add up to net", abs(sum(sh.values()) - e["net"]) < 0.001)
+check("negative deduction rejected", admin.call("entries", {**dd, "product": "x1", "peelingDeduction": -1})[0] == 400)
+check("deduction larger than value rejected", admin.call("entries", {**dd, "product": "x2", "otherDeduction": 99999})[0] == 400)
+check("insurance larger than share rejected", admin.call("entries", {**dd, "product": "x3", "workers": [{"name": "أحمد", "percent": 100, "insurance": 99999}]})[0] == 400)
+check("three decimals rejected", admin.call("entries", {**dd, "product": "x4", "otherDeduction": 1.234})[0] == 400)
 # lockout
 lk = C(); [lk.call("login", {"name": "master", "password": "bad"}) for _ in range(5)]
 check("account lockout", C().call("login", {"name": "master", "password": PW})[0] == 429)

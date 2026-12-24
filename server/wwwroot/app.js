@@ -124,36 +124,40 @@ function entryForm() {
   const stage = el('select');
   const num = (v = '') => el('input', { type: 'number', min: 0, step: 1, required: true, value: v });
   const g1 = num(e ? (e.version >= 2 ? e.grade1 : e.produced - e.rejected) : ''), g2 = num(e?.version >= 2 ? e.grade2 : 0), peel = num(e?.peeling ?? 0), repair = num(e?.repair ?? 0);
+  const money0 = v => el('input', { type: 'number', min: 0, step: 0.01, value: v ?? 0 });
+  const peelDed = money0(e?.peelingDeduction), otherDed = money0(e?.otherDeduction), otherNote = el('input', { maxLength: 200, value: e?.otherNote ?? '' });
   const hours = el('input', { type: 'number', min: 0.5, max: 24, step: 0.5, required: true, value: e?.hours || '' });
   const date = el('input', { type: 'date', required: true, max: today(), value: e?.date ?? today() });
   const master = el('input', { required: true, maxLength: 100, value: e?.master ?? '' });
   const product = el('input', { required: true, maxLength: 100, value: e?.product ?? '' });
   const kind = el('input', { required: true, maxLength: 100, value: e?.kind ?? '' });
   const notes = el('input', { maxLength: 1000, value: e?.notes ?? '' });
+  const workers = el('div');
   const l1 = el('span'), l2 = el('span'), l3 = el('span'), l4 = el('span'), preview = el('b');
   const refresh = () => {
     const u = unit(+machine.value), st = catalog.stages.find(x => x.id === +stage.value);
     l1.textContent = `درجة أولى (${u})`; l2.textContent = `درجة تانية (${u})`; l3.textContent = `تسليخ (${u})`; l4.textContent = `تصليح (${u})`;
-    preview.textContent = st ? `القيمة: ${money(+g1.value * st.price1 + +g2.value * st.price2)} جنيه (أولى ${money(st.price1)} | تانية ${money(st.price2)})` : 'اختر المرحلة لعرض الأسعار';
+    const gross = st ? +g1.value * st.price1 + +g2.value * st.price2 : 0;
+    const ins = sum([...workers.children], r => +r.children[2].value || 0), ded = (+peelDed.value || 0) + (+otherDed.value || 0);
+    preview.textContent = st ? `القيمة: ${money(gross)} − خصومات ${money(ded)} − تأمينات ${money(ins)} = الصافي للأسطى ${money(gross - ded - ins)} جنيه (أولى ${money(st.price1)} | تانية ${money(st.price2)})` : 'اختر المرحلة لعرض الأسعار';
   };
   const fillStages = () => { const keep = stage.value; stage.replaceChildren(...stagesFor(+machine.value).map(x => el('option', { value: x.id }, x.name))); if (keep) stage.value = keep; refresh(); };
   if (e?.stageId) stage.value = e.stageId;
-  machine.addEventListener('change', fillStages); stage.addEventListener('change', refresh); g1.addEventListener('input', refresh); g2.addEventListener('input', refresh);
+  machine.addEventListener('change', fillStages); stage.addEventListener('change', refresh); g1.addEventListener('input', refresh); g2.addEventListener('input', refresh); peelDed.addEventListener('input', refresh); otherDed.addEventListener('input', refresh);
   fillStages(); if (e?.stageId && [...stage.options].some(o => +o.value === e.stageId)) { stage.value = e.stageId; refresh(); }
-  const workers = el('div');
   const total = el('b');
-  const count = () => { total.textContent = 'مجموع النسب: ' + sum([...workers.children], r => Number(r.children[1].value)) + '%'; };
+  const count = () => { total.textContent = 'مجموع النسب: ' + sum([...workers.children], r => Number(r.children[1].value)) + '%'; refresh(); };
   const addWorker = (w = {}) => {
-    const row = el('div', { class: 'row' }, el('input', { placeholder: 'اسم العامل', required: true, value: w.name ?? '' }), el('input', { type: 'number', placeholder: 'النسبة %', min: 0.01, max: 100, step: 0.01, required: true, value: w.percent ?? '', oninput: count }));
+    const row = el('div', { class: 'row' }, el('input', { placeholder: 'اسم العامل', required: true, value: w.name ?? '' }), el('input', { type: 'number', placeholder: 'النسبة %', min: 0.01, max: 100, step: 0.01, required: true, value: w.percent ?? '', oninput: count }), el('input', { type: 'number', placeholder: 'تأمينات (جنيه)', title: 'خصم تأمينات من مستحق هذا العامل', min: 0, step: 0.01, value: w.insurance || '', oninput: count }));
     row.append(el('button', { type: 'button', class: 'alt', onclick: () => { row.remove(); count(); } }, 'حذف'));
     workers.append(row); count();
   };
   (e?.workers ?? e?.shares ?? [{}]).forEach(addWorker);
   return el('section', {}, el('h2', {}, e ? 'تعديل كشف' : 'تسجيل كشف إنتاج'), el('form', { onsubmit: ev => {
     ev.preventDefault();
-    const body = { machine: +machine.value, date: date.value, master: master.value, product: product.value, kind: kind.value, stageId: +stage.value, grade1: +g1.value, grade2: +g2.value, peeling: +peel.value, repair: +repair.value, hours: +hours.value, notes: notes.value, workers: [...workers.children].map(r => ({ name: r.children[0].value, percent: +r.children[1].value })) };
+    const body = { machine: +machine.value, date: date.value, master: master.value, product: product.value, kind: kind.value, stageId: +stage.value, grade1: +g1.value, grade2: +g2.value, peeling: +peel.value, repair: +repair.value, hours: +hours.value, peelingDeduction: +peelDed.value || 0, otherDeduction: +otherDed.value || 0, otherNote: otherNote.value, notes: notes.value, workers: [...workers.children].map(r => ({ name: r.children[0].value, percent: +r.children[1].value, insurance: +r.children[2].value || 0 })) };
     run(async () => { await api(e ? `entries/${e.id}/edit` : 'entries', body); editing = null; page = 'list'; await reload(); }, 'تم الحفظ. اعتمد الكشف من قائمة الكشوف لإرساله.');
-  } }, el('div', { class: 'grid' }, field('الماكينة', machine), field('التاريخ', date), field('اسم أسطى الماكينة', master), field('الارتكل', product), field('النوع', kind), field('المرحلة', stage), field(l1, g1), field(l2, g2), field(l3, peel), field(l4, repair), field('ساعات العمل', hours), field('ملاحظات', notes)), el('p', {}, preview), el('h2', {}, 'العاملون ونسبهم'), workers, el('div', { class: 'row' }, el('button', { type: 'button', class: 'alt', onclick: () => addWorker() }, 'إضافة عامل'), total), el('button', {}, 'حفظ الكشف')));
+  } }, el('div', { class: 'grid' }, field('الماكينة', machine), field('التاريخ', date), field('اسم أسطى الماكينة', master), field('الارتكل', product), field('النوع', kind), field('المرحلة', stage), field(l1, g1), field(l2, g2), field(l3, peel), field(l4, repair), field('ساعات العمل', hours), field('تسليخ غير مسموح به (خصم بالجنيه)', peelDed), field('خصومات أخرى (جنيه)', otherDed), field('بيان الخصومات الأخرى', otherNote), field('ملاحظات', notes)), el('p', {}, preview), el('h2', {}, 'العاملون ونسبهم وتأميناتهم'), el('p', {}, 'خانة التأمينات تخصم من مستحق العامل المؤمن عليه فقط، وتُخصم من إجمالي ما يستلمه الأسطى.'), workers, el('div', { class: 'row' }, el('button', { type: 'button', class: 'alt', onclick: () => addWorker() }, 'إضافة عامل'), total), el('button', {}, 'حفظ الكشف')));
 }
 
 function entryCard(e) {
@@ -190,8 +194,9 @@ function entryCard(e) {
     el('div', {}, e.version >= 2
       ? `درجة أولى ${e.grade1} × ${money(e.price1)} + درجة تانية ${e.grade2} × ${money(e.price2)} = ${money(e.value)} جنيه`
       : `مقبول ${e.produced - e.rejected} ${unit(e.machine)} × ${money(e.price)} = ${money(e.value)} جنيه | هالك ${e.rejected}`),
+    (e.deductions > 0 || e.insurance > 0) && el('div', {}, `خصومات: تسليخ غير مسموح به ${money(e.peelingDeduction)} | أخرى ${money(e.otherDeduction)}${e.otherNote ? ' (' + e.otherNote + ')' : ''} | تأمينات ${money(e.insurance)} ← الصافي ${money(e.net)} جنيه`),
     e.version >= 2 && el('div', {}, `الأسطى: ${e.master} | تسليخ ${e.peeling} | تصليح ${e.repair} | ساعات العمل ${e.hours}`),
-    el('div', {}, e.shares.map(s => `${s.name} ${s.percent}%: ${money(s.amount)}`).join(' | ')),
+    el('div', {}, e.shares.map(s => `${s.name} ${s.percent}%: ${money(s.amount)}${s.insurance ? ' (بعد تأمينات ' + money(s.insurance) + ')' : ''}`).join(' | ')),
     e.notes && el('div', {}, 'ملاحظات: ' + e.notes),
     e.pending && el('p', {}, e.version >= 2
       ? `طلب معلق من ${e.pending.actor}: درجة أولى ${e.pending.oldGrade1} ← ${e.pending.newGrade1}، درجة تانية ${e.pending.oldGrade2} ← ${e.pending.newGrade2} — ${e.pending.reason}`
@@ -222,8 +227,8 @@ function weekView() {
   const rows = seenMachines().map(m => {
     const list = inWeek.filter(e => e.machine === m);
     const due = list.filter(e => e.stage === 8 && !e.payout);
-    const action = el('div', {}, me.role === 5 && due.length ? button(`صرف ${money(sum(due, e => e.value))}`, async () => { if (await ask('تأكيد الصرف للأسطى', el('p', {}, `${mname(m)}: ${due.length} كشف بإجمالي ${money(sum(due, e => e.value))} جنيه. لا تسجل إلا بعد التسليم الفعلي.`))) await act('payouts', { machine: m, weekStart: from }, 'تم تسجيل الصرف'); }) : '', list.length ? button('إقرار الأسبوع', async () => printReceipt(list.filter(e => e.stage === 8), `${mname(m)} — أسبوع ${from} إلى ${days[6]}`), 'alt') : '');
-    return [mname(m), ...days.map(d => { const x = list.filter(e => e.date === d); return x.length ? sum(x, e => e.produced - e.rejected).toLocaleString('en-US') : '—'; }), money(sum(list, e => e.value)), money(sum(list.filter(e => e.stage === 8), e => e.value)), action];
+    const action = el('div', {}, me.role === 5 && due.length ? button(`صرف ${money(sum(due, e => e.net))}`, async () => { if (await ask('تأكيد الصرف للأسطى', el('p', {}, `${mname(m)}: ${due.length} كشف بصافي ${money(sum(due, e => e.net))} جنيه بعد الخصومات. لا تسجل إلا بعد التسليم الفعلي.`))) await act('payouts', { machine: m, weekStart: from }, 'تم تسجيل الصرف'); }) : '', list.length ? button('إقرار الأسبوع', async () => printReceipt(list.filter(e => e.stage === 8), `${mname(m)} — أسبوع ${from} إلى ${days[6]}`), 'alt') : '');
+    return [mname(m), ...days.map(d => { const x = list.filter(e => e.date === d); return x.length ? sum(x, e => e.produced - e.rejected).toLocaleString('en-US') : '—'; }), money(sum(list, e => e.net)), money(sum(list.filter(e => e.stage === 8), e => e.net)), action];
   });
   return el('section', {}, el('h2', {}, 'متابعة الأسبوع'), field('أي تاريخ من الأسبوع', picker), el('p', {}, `من الأربعاء ${from} إلى الثلاثاء ${days[6]} — الصرف الخميس ${addDays(from, 8)}`), table(['الماكينة', ...days.map(d => d.slice(5)), 'القيمة', 'المعتمد', ''], rows));
 }
@@ -239,20 +244,21 @@ const heading = title => [el('img', { src: 'logo.png', width: 120 }), el('h2', {
 // Receipt for the machine master plus the signature sheet. Only fully approved entries may be receipted.
 function printReceipt(list, title) {
   if (!list.length || list.some(e => e.stage !== 8 || e.void)) throw Error('الإقرار يطبع للكشوف المعتمدة نهائياً فقط');
-  const totals = new Map();
-  for (const e of list) for (const s of e.shares) totals.set(s.name, (totals.get(s.name) ?? 0) + Math.round(s.amount * 100));
-  const total = money(sum(list, e => e.value));
+  const totals = new Map(), insBy = new Map();
+  for (const e of list) for (const s of e.shares) { totals.set(s.name, (totals.get(s.name) ?? 0) + Math.round(s.amount * 100)); insBy.set(s.name, (insBy.get(s.name) ?? 0) + Math.round(s.insurance * 100)); }
+  const total = money(sum(list, e => e.net));
+  const gross = sum(list, e => e.value), ded = sum(list, e => e.deductions), ins = sum(list, e => e.insurance);
   printArea(
-    el('div', { class: 'page' }, heading('إقرار استلام ومسؤولية توزيع مستحقات الإنتاج'), el('p', {}, title), el('p', {}, `إجمالي المبلغ: ${total} جنيه`), el('p', {}, 'أقر أنا / .................................... باستلام المبلغ لتوزيعه على العاملين بالكشف طبقاً للمبالغ المعتمدة، وأتحمل مسؤولية التوزيع وإعادة المتبقي وتقديم كشف موقع من العاملين بما يفيد الاستلام.'), el('p', {}, 'توقيع الأسطى: ....................      مسؤول الصرف: ....................')),
-    el('div', { class: 'page' }, heading('كشف التوزيع'), el('p', {}, title), table(['العامل', 'المستحق (جنيه)', 'التوقيع'], [...totals].map(([n, c]) => [n, money(c / 100), ''])), el('p', {}, `الإجمالي: ${total} جنيه`)));
+    el('div', { class: 'page' }, heading('إقرار استلام ومسؤولية توزيع مستحقات الإنتاج'), el('p', {}, title), el('p', {}, `إجمالي قيمة الكشوف: ${money(gross)} | تسليخ غير مسموح به وخصومات أخرى: ${money(ded)} | تأمينات: ${money(ins)}`), el('p', {}, `الصافي المستلم: ${total} جنيه`), el('p', {}, 'أقر أنا / .................................... باستلام المبلغ لتوزيعه على العاملين بالكشف طبقاً للمبالغ المعتمدة، وأتحمل مسؤولية التوزيع وإعادة المتبقي وتقديم كشف موقع من العاملين بما يفيد الاستلام.'), el('p', {}, 'توقيع الأسطى: ....................      مسؤول الصرف: ....................')),
+    el('div', { class: 'page' }, heading('كشف التوزيع'), el('p', {}, title), table(['العامل', 'تأمينات (خصم)', 'المستحق (جنيه)', 'التوقيع'], [...totals].map(([n, c]) => [n, money((insBy.get(n) ?? 0) / 100), money(c / 100), ''])), el('p', {}, `الإجمالي الصافي: ${total} جنيه`)));
 }
 
 // Paper sheet for manual signatures (used when the system is down). Printable at any stage.
 function printSheet(e) {
   const sign = ROLES.slice(1).map(r => [r, '', '']);
   printArea(el('div', { class: 'page' }, heading('كشف إنتاج للتوقيع اليدوي'),
-    table(['البند', 'القيمة'], [['القسم / الماكينة', mname(e.machine)], ['التاريخ', e.date], ...(e.version >= 2 ? [['اسم أسطى الماكينة', e.master], ['الارتكل', e.product], ['النوع', e.kind], ['المرحلة', stageName(e.stageId)], [`درجة أولى (${unit(e.machine)}) × ${money(e.price1)}`, e.grade1], [`درجة تانية (${unit(e.machine)}) × ${money(e.price2)}`, e.grade2], ['تسليخ', e.peeling], ['تصليح', e.repair], ['ساعات العمل', e.hours]] : [['الوردية', e.shift], ['الارتكل', e.product], ['النوع', e.kind], [`الإنتاج المقبول (${unit(e.machine)})`, e.produced - e.rejected], [`الإنتاج الهالك (${unit(e.machine)})`, e.rejected], ['سعر الوحدة', money(e.price)]]), ['القيمة', money(e.value) + ' جنيه'], ['ملاحظات', e.notes || '']]),
-    el('h2', {}, 'العاملون'), table(['العامل', 'النسبة', 'المستحق (جنيه)', 'التوقيع'], e.shares.map(s => [s.name, s.percent + '%', money(s.amount), ''])),
+    table(['البند', 'القيمة'], [['القسم / الماكينة', mname(e.machine)], ['التاريخ', e.date], ...(e.version >= 2 ? [['اسم أسطى الماكينة', e.master], ['الارتكل', e.product], ['النوع', e.kind], ['المرحلة', stageName(e.stageId)], [`درجة أولى (${unit(e.machine)}) × ${money(e.price1)}`, e.grade1], [`درجة تانية (${unit(e.machine)}) × ${money(e.price2)}`, e.grade2], ['تسليخ', e.peeling], ['تصليح', e.repair], ['ساعات العمل', e.hours], ['تسليخ غير مسموح به (خصم)', money(e.peelingDeduction)], ['خصومات أخرى' + (e.otherNote ? ' — ' + e.otherNote : ''), money(e.otherDeduction)], ['تأمينات', money(e.insurance)]] : [['الوردية', e.shift], ['الارتكل', e.product], ['النوع', e.kind], [`الإنتاج المقبول (${unit(e.machine)})`, e.produced - e.rejected], [`الإنتاج الهالك (${unit(e.machine)})`, e.rejected], ['سعر الوحدة', money(e.price)]]), ['القيمة', money(e.value) + ' جنيه'], ['الصافي بعد الخصومات', money(e.net) + ' جنيه'], ['ملاحظات', e.notes || '']]),
+    el('h2', {}, 'العاملون'), table(['العامل', 'النسبة', 'تأمينات', 'المستحق (جنيه)', 'التوقيع'], e.shares.map(s => [s.name, s.percent + '%', money(s.insurance), money(s.amount), ''])),
     el('h2', {}, 'الاعتمادات'), table(['الجهة', 'الاسم', 'التوقيع / التاريخ'], sign),
     el('p', {}, e.emergency ? 'إدخال طارئ بواسطة المدير' : '')));
 }
@@ -264,7 +270,7 @@ function reports() {
   const machine = machineSelect(seenMachines(), range.machine, 'كل الماكينات');
   for (const c of [from, to, machine]) c.onchange = () => { range = { from: from.value, to: to.value, machine: +machine.value }; render(); };
   const list = live().filter(e => e.date >= range.from && e.date <= range.to && (!range.machine || e.machine === range.machine)).reverse();
-  const summary = () => table(['الماكينة', 'التاريخ', 'الأسطى', 'الارتكل', 'النوع', 'المرحلة', 'درجة أولى', 'درجة تانية', 'تسليخ', 'تصليح', 'ساعات', 'القيمة', 'حالة الاعتماد'], list.map(e => [mname(e.machine), e.date, e.master || '', e.product, e.kind, stageName(e.stageId), e.version >= 2 ? e.grade1 : e.produced - e.rejected, e.version >= 2 ? e.grade2 : '', e.version >= 2 ? e.peeling : '', e.version >= 2 ? e.repair : '', e.version >= 2 ? e.hours : '', money(e.value), e.stageName]));
+  const summary = () => table(['الماكينة', 'التاريخ', 'الأسطى', 'الارتكل', 'النوع', 'المرحلة', 'درجة أولى', 'درجة تانية', 'تسليخ', 'تصليح', 'ساعات', 'القيمة', 'تسليخ غير مسموح به', 'خصومات أخرى', 'تأمينات', 'الصافي', 'حالة الاعتماد'], list.map(e => [mname(e.machine), e.date, e.master || '', e.product, e.kind, stageName(e.stageId), e.version >= 2 ? e.grade1 : e.produced - e.rejected, e.version >= 2 ? e.grade2 : '', e.version >= 2 ? e.peeling : '', e.version >= 2 ? e.repair : '', e.version >= 2 ? e.hours : '', money(e.value), e.stageName]));
   const workers = () => {
     const totals = new Map();
     for (const e of list) for (const s of e.shares) totals.set(s.name, (totals.get(s.name) ?? 0) + Math.round(s.amount * 100));

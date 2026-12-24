@@ -11,7 +11,7 @@ public static class Roles
 
 public static class PayStatus { public const string None = "", Paid = "paid", Distributed = "distributed"; }
 
-public record Worker(string Name, decimal Percent);
+public record Worker(string Name, decimal Percent, decimal Insurance = 0); // Insurance: تأمينات deducted from this worker's share (EGP)
 
 public class User
 {
@@ -68,6 +68,9 @@ public class Entry
     public decimal Peeling { get; set; }  // تسليخ: recorded only
     public decimal Repair { get; set; }   // تصليح: recorded only
     public decimal Hours { get; set; }
+    public decimal PeelingDeduction { get; set; } // تسليخ غير مسموح به: amount (EGP) deducted from the total
+    public decimal OtherDeduction { get; set; }   // خصومات أخرى (EGP)
+    public string OtherNote { get; set; } = "";
     public List<Worker> Workers { get; set; } = new();
     public string Notes { get; set; } = "";
     public int Stage { get; set; } = 1;
@@ -79,10 +82,16 @@ public class Entry
     public Change? Pending() => Changes.FirstOrDefault(c => c.Status == "pending");
     public decimal Value => Math.Round(Version >= 2 ? Grade1 * Price1 + Grade2 * Price2 : (Produced - Rejected) * Price, 2, MidpointRounding.AwayFromZero);
 
-    // Largest-remainder split in piasters, so worker amounts always add up to Value exactly.
+    public decimal Deductions => PeelingDeduction + OtherDeduction;
+    public decimal Insurance => Workers.Sum(w => w.Insurance);
+    // What the machine master actually receives: gross value minus all deductions.
+    public decimal Net => Value - Deductions - Insurance;
+
+    // Largest-remainder split in piasters of (Value - deductions) by percent, then each worker's insurance is taken from his own share,
+    // so worker amounts always add up to Net exactly.
     public List<Share> Shares()
     {
-        var total = (long)(Value * 100);
+        var total = (long)Math.Round((Value - Deductions) * 100);
         var raw = Workers.Select((w, i) => (w, i, exact: total * w.Percent / 100m)).ToList();
         var cents = raw.Select(r => (long)Math.Floor(r.exact)).ToArray();
         var left = total - cents.Sum();
@@ -91,11 +100,11 @@ public class Entry
             if (left-- <= 0) break;
             cents[r.i]++;
         }
-        return Workers.Select((w, i) => new Share(w.Name, w.Percent, cents[i] / 100m)).ToList();
+        return Workers.Select((w, i) => new Share(w.Name, w.Percent, cents[i] / 100m - w.Insurance, w.Insurance)).ToList();
     }
 }
 
-public record Share(string Name, decimal Percent, decimal Amount);
+public record Share(string Name, decimal Percent, decimal Amount, decimal Insurance = 0);
 
 public class Attachment
 {

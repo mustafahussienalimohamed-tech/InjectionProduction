@@ -12,7 +12,8 @@ public record Login(string? Name, string? Password);
 public record PasswordChange(string? Current, string? Password);
 public record UserInput(string? Name, string? Password, int Role, List<int>? Machines, bool Disabled);
 public record EntryInput(int Machine, DateOnly Date, string? Product, string? Shift, decimal Produced, decimal Rejected, List<Worker>? Workers, string? Notes, string? Kind = null,
-    string? Master = null, int StageId = 0, decimal Grade1 = 0, decimal Grade2 = 0, decimal Peeling = 0, decimal Repair = 0, decimal Hours = 0);
+    string? Master = null, int StageId = 0, decimal Grade1 = 0, decimal Grade2 = 0, decimal Peeling = 0, decimal Repair = 0, decimal Hours = 0,
+    decimal PeelingDeduction = 0, decimal OtherDeduction = 0, string? OtherNote = null);
 public record StageInput(int? Id, string? Name, int Department, decimal Price1, decimal Price2, bool Active);
 public record Note(string? Reason);
 public record FileInput(string? Name, string? Data); // Data is base64
@@ -52,7 +53,7 @@ public static class Api
         }
         object View(Database db, Entry e) => new
         {
-            e.Id, e.Machine, e.Date, e.Product, e.Kind, e.Version, e.Master, e.StageId, e.Grade1, e.Grade2, e.Price1, e.Price2, e.Peeling, e.Repair, e.Hours, e.Shift, e.Produced, e.Rejected, e.Price, e.Value, e.Notes, e.Stage, e.Void, e.Emergency, e.Payout, e.ProofId, e.Changes,
+            e.Id, e.Machine, e.Date, e.Product, e.Kind, e.Version, e.Master, e.StageId, e.Grade1, e.Grade2, e.Price1, e.Price2, e.Peeling, e.Repair, e.Hours, e.PeelingDeduction, e.OtherDeduction, e.OtherNote, e.Deductions, e.Insurance, e.Net, e.Shift, e.Produced, e.Rejected, e.Price, e.Value, e.Notes, e.Stage, e.Void, e.Emergency, e.Payout, e.ProofId, e.Changes,
             Pending = e.Pending(),
             StageName = e.Void ? "ملغى" : Roles.StageName(e.Stage),
             Shares = e.Shares()
@@ -84,9 +85,11 @@ public static class Api
                 if (q < 0 || q > 1_000_000 || q != decimal.Truncate(q)) throw new ApiError("راجع الكميات: أعداد صحيحة لا تقل عن صفر");
             if (n.Grade1 + n.Grade2 == 0) throw new ApiError("أدخل كمية الدرجة الأولى أو الثانية");
             if (n.Hours <= 0 || n.Hours > 24) throw new ApiError("ساعات العمل بين صفر و24");
-            var workers = (n.Workers ?? new()).Select(w => new Worker(Text(w?.Name, 100, "اسم العامل"), w!.Percent)).ToList();
+            var workers = (n.Workers ?? new()).Select(w => new Worker(Text(w?.Name, 100, "اسم العامل"), w!.Percent, w.Insurance)).ToList();
             if (workers.Count is 0 or > 50 || workers.Any(w => w.Percent <= 0 || w.Percent > 100) || workers.Sum(w => w.Percent) != 100)
                 throw new ApiError("مجموع نسب العاملين يجب أن يساوي 100%");
+            foreach (var d in new[] { n.PeelingDeduction, n.OtherDeduction }.Concat(workers.Select(w => w.Insurance)))
+                if (d < 0 || d > 10_000_000 || d != decimal.Round(d, 2)) throw new ApiError("راجع الخصومات: مبلغ لا يقل عن صفر وبحد أقصى خانتين عشريتين");
             if (workers.Select(w => w.Name).Distinct().Count() != workers.Count) throw new ApiError("اسم عامل مكرر");
             if (db.Entries.Any(x => x.Id != e.Id && !x.Void && x.Machine == n.Machine && x.Date == n.Date && x.Master == master && x.StageId == n.StageId && x.Product == product && x.Kind == kind))
                 throw new ApiError("يوجد كشف لنفس الماكينة والتاريخ والأسطى والارتكل والنوع والمرحلة", 409);
@@ -94,7 +97,14 @@ public static class Api
             e.Version = 2; e.Master = master; e.StageId = stage.Id; e.Price1 = stage.Price1; e.Price2 = stage.Price2;
             e.Grade1 = n.Grade1; e.Grade2 = n.Grade2; e.Peeling = n.Peeling; e.Repair = n.Repair; e.Hours = n.Hours;
             e.Produced = n.Grade1 + n.Grade2; e.Rejected = 0; e.Price = 0; e.Workers = workers;
+            e.PeelingDeduction = n.PeelingDeduction; e.OtherDeduction = n.OtherDeduction; e.OtherNote = Text(n.OtherNote, 200, "بيان خصومات أخرى", false);
             e.Notes = Text(n.Notes, 1000, "الملاحظات", false);
+            CheckNet(e);
+        }
+        static void CheckNet(Entry e)
+        {
+            if (e.Value - e.Deductions < 0 || e.Shares().Any(s => s.Amount < 0))
+                throw new ApiError("الخصومات أكبر من قيمة الكشف أو من مستحق أحد العاملين");
         }
         // Returns metadata and bytes; the file is written only after all checks pass.
         static (Attachment, byte[]) Decode(FileInput? f, string entryId)
@@ -332,7 +342,7 @@ public static class Api
             var reason = Text(n.Reason, 1000, "سبب الرفض", !n.Accept);
             p.Decider = me.Name; p.DecisionUtc = DateTime.UtcNow; p.DecisionReason = reason;
             p.Status = n.Accept ? "accepted" : "rejected";
-            if (n.Accept) { e.Produced = p.NewProduced; e.Rejected = p.NewRejected; if (e.Version >= 2) { e.Grade1 = p.NewGrade1; e.Grade2 = p.NewGrade2; } }
+            if (n.Accept) { e.Produced = p.NewProduced; e.Rejected = p.NewRejected; if (e.Version >= 2) { e.Grade1 = p.NewGrade1; e.Grade2 = p.NewGrade2; } CheckNet(e); }
             Store.Log(db, me.Name, "proposal-" + p.Status, e.Id, reason);
             return Results.Ok();
         }));
@@ -348,9 +358,9 @@ public static class Api
             foreach (var e in due)
             {
                 e.Payout = PayStatus.Paid;
-                Store.Log(db, me.Name, "paid", e.Id, $"{e.Value:N2}");
+                Store.Log(db, me.Name, "paid", e.Id, $"{e.Net:N2}");
             }
-            return Results.Ok(new { count = due.Count, total = due.Sum(e => e.Value) });
+            return Results.Ok(new { count = due.Count, total = due.Sum(e => e.Net) });
         }));
         api.MapPost("/entries/{id}/distribution", (string id, FileInput n, HttpContext c) => store.Write(db =>
         {
@@ -395,10 +405,10 @@ public static class Api
             }
             var csv = new StringBuilder();
             void Row(params object?[] cells) => csv.AppendLine(string.Join(',', cells.Select(Cell)));
-            Row("القسم", "الماكينة", "التاريخ", "الأسطى", "الارتكل", "النوع", "المرحلة", "درجة أولى", "درجة ثانية", "تسليخ", "تصليح", "ساعات العمل", "العامل", "النسبة", "المستحق", "قيمة الكشف", "المرحلة", "الصرف");
+            Row("القسم", "الماكينة", "التاريخ", "الأسطى", "الارتكل", "النوع", "المرحلة", "درجة أولى", "درجة ثانية", "تسليخ", "تصليح", "ساعات العمل", "العامل", "النسبة", "تأمينات العامل", "المستحق بعد الخصم", "قيمة الكشف", "تسليخ غير مسموح به", "خصومات أخرى", "صافي الكشف", "المرحلة", "الصرف");
             foreach (var e in db.Entries.Where(e => !e.Void && me.Sees(e.Machine) && e.Date >= from && e.Date <= to && (machine is null or 0 || e.Machine == machine)).OrderBy(e => e.Date))
                 foreach (var s in e.Shares())
-                    Row(db.Departments.FirstOrDefault(d => d.Id == db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Department)?.Name, db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Name, e.Date.ToString("yyyy-MM-dd"), e.Master, e.Product, e.Kind, db.Stages.FirstOrDefault(x => x.Id == e.StageId)?.Name, e.Version >= 2 ? e.Grade1 : e.Produced - e.Rejected, e.Version >= 2 ? e.Grade2 : "", e.Version >= 2 ? e.Peeling : "", e.Version >= 2 ? e.Repair : "", e.Version >= 2 ? e.Hours : "", s.Name, s.Percent, s.Amount, e.Value, Roles.StageName(e.Stage),
+                    Row(db.Departments.FirstOrDefault(d => d.Id == db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Department)?.Name, db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Name, e.Date.ToString("yyyy-MM-dd"), e.Master, e.Product, e.Kind, db.Stages.FirstOrDefault(x => x.Id == e.StageId)?.Name, e.Version >= 2 ? e.Grade1 : e.Produced - e.Rejected, e.Version >= 2 ? e.Grade2 : "", e.Version >= 2 ? e.Peeling : "", e.Version >= 2 ? e.Repair : "", e.Version >= 2 ? e.Hours : "", s.Name, s.Percent, s.Insurance, s.Amount, e.Value, e.PeelingDeduction, e.OtherDeduction, e.Net, Roles.StageName(e.Stage),
                         e.Payout == PayStatus.Paid ? "صرف للأسطى" : e.Payout == PayStatus.Distributed ? "تم التوزيع" : "");
             var bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray();
             return Results.File(bytes, "text/csv; charset=utf-8", $"report-{from:yyyy-MM-dd}-{to:yyyy-MM-dd}.csv");
