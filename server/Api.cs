@@ -221,7 +221,7 @@ public static class Api
             if (db.Machines.Any(x => x != m && x.Department == n.Department && x.Name == name)) throw new ApiError("اسم الماكينة مستخدم في هذا القسم", 409);
             if (m is null) db.Machines.Add(m = new Machine { Id = db.Machines.Max(x => x.Id) + 1 });
             var before = $"{m.Name} dept={m.Department} price={m.Price} active={m.Active}";
-            m.Name = name; m.Department = n.Department; m.Price = n.Price; m.Active = n.Active;
+            m.Name = name; m.Department = n.Department; m.Active = n.Active; // legacy Price is kept untouched (old entries only)
             Store.Log(db, me.Name, "machine-saved", null, $"{m.Id}: {before} => {m.Name} dept={m.Department} price={m.Price} active={m.Active}");
             return Results.Ok(new { m.Id });
         }));
