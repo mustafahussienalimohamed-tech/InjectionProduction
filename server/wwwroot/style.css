@@ -90,3 +90,4 @@ a.btn{display:inline-block;background:var(--green);color:#fff;text-decoration:no
 .rp .db-card{padding:8px 10px;box-shadow:none}.rp .db-two{grid-template-columns:1fr 1fr;gap:9px}.rp .db-row b,.rp .db-row strong{font-size:10.5px}.rp .db-row small{font-size:9.5px}
 .rp-table.fit{table-layout:fixed;font-size:8.5px}.rp-table.fit td,.rp-table.fit th{padding:3px 1px;overflow-wrap:anywhere;line-height:1.25}.rp-table.fit .db-badge{padding:0 3px;font-size:8px}.db-presets button{color:#1d3557}.db-presets button.on{color:#fff}
 .rp-table.sig td{height:26px}
+.rp-credit{align-items:flex-start;text-align:left}footer.credit{text-align:center;color:#6b7886;font-size:12px;padding:14px 8px 20px}footer.credit b{color:#0f7f72}@media print{footer.credit{display:none!important}}

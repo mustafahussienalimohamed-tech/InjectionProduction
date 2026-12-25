@@ -39,7 +39,7 @@ function rpPage(n, total, badge, title, sub, body) {
     el('div', { class: 'rp-head' }, el('img', { src: 'logo.png', alt: '' }), el('div', {}, el('h1', {}, 'شركة الغرباوى للتصنيع'), el('p', {}, title + (sub ? ' · ' + sub : ''))),
       el('div', { class: 'rp-badge' }, el('span', {}, d), el('b', {}, badge))),
     ...body,
-    el('div', { class: 'rp-foot' }, el('span', { class: 'rp-m' }, 'م'), el('div', {}, el('small', {}, 'تم التصميم من خلال'), el('b', {}, 'مصطفى حسين — استشاري موارد بشرية')), el('em', {}, `صفحة ${n}/${total}`))));
+    el('div', { class: 'rp-foot' }, el('span', { class: 'rp-m' }, 'M'), el('div', { class: 'rp-credit', dir: 'ltr' }, el('small', {}, 'Designed & Developed by'), el('b', {}, 'Mustafa Hussein — HR Consultant')), el('em', {}, `صفحة ${n}/${total}`))));
 }
 
 // Every printed page is exactly one A4 sheet: content that is slightly too tall is scaled down to fit, so a stray word never creates an extra sheet.
