@@ -35,12 +35,31 @@ function rpTable(head, rows, foot, cls = '') {
 
 function rpPage(n, total, badge, title, sub, body) {
   const d = new Date().toLocaleDateString('en-CA').replaceAll('-', '/');
-  return el('div', { class: 'page rp' },
+  return el('div', { class: 'page rp' }, el('div', { class: 'rp-in' },
     el('div', { class: 'rp-head' }, el('img', { src: 'logo.png', alt: '' }), el('div', {}, el('h1', {}, 'شركة الغرباوى للتصنيع'), el('p', {}, title + (sub ? ' · ' + sub : ''))),
       el('div', { class: 'rp-badge' }, el('span', {}, d), el('b', {}, badge))),
     ...body,
-    el('div', { class: 'rp-foot' }, el('span', { class: 'rp-m' }, 'م'), el('div', {}, el('small', {}, 'تم التصميم من خلال'), el('b', {}, 'مصطفى حسين — استشاري موارد بشرية')), el('em', {}, `صفحة ${n}/${total}`)));
+    el('div', { class: 'rp-foot' }, el('span', { class: 'rp-m' }, 'م'), el('div', {}, el('small', {}, 'تم التصميم من خلال'), el('b', {}, 'مصطفى حسين — استشاري موارد بشرية')), el('em', {}, `صفحة ${n}/${total}`))));
 }
+
+// Every printed page is exactly one A4 sheet: content that is slightly too tall is scaled down to fit, so a stray word never creates an extra sheet.
+function rpFit() {
+  const root = $('print'), keep = root.style.cssText;
+  root.style.cssText = 'display:block;position:absolute;left:-10000px;top:0;width:194mm';
+  const probe = el('div'); probe.style.cssText = 'height:277mm;width:1px'; root.append(probe);
+  const avail = probe.offsetHeight; probe.remove();
+  for (const page of root.querySelectorAll('.rp')) {
+    const inner = page.firstElementChild;
+    inner.style.cssText = 'height:auto;width:100%;transform:none';
+    const natural = inner.offsetHeight;
+    if (natural > avail) {
+      const z = Math.max(0.55, avail / natural);
+      inner.style.cssText = `width:${100 / z}%;height:${avail / z}px;transform:scale(${z})`;
+    } else inner.style.cssText = `height:${avail}px`;
+  }
+  root.style.cssText = keep;
+}
+const rpSplit = (rows, first, per) => { const out = [rows.slice(0, first)]; for (let i = first; i < rows.length; i += per) out.push(rows.slice(i, i + per)); return out; };
 
 function machineReport(m, from, days, list) {
   if (!list.length) throw Error('لا توجد كشوف لهذه الماكينة في الأسبوع المحدد');
@@ -63,6 +82,12 @@ function machineReport(m, from, days, list) {
   const stageIds = [...new Set(list.map(e => e.stageId))];
   const stageRows = stageIds.map(id => ({ id, t: T(list.filter(e => e.stageId === id)) })).sort((a, b) => b.t.gross - a.t.gross);
 
+  const rows = list.slice().sort((a, b) => a.date.localeCompare(b.date)).map(e => [
+    rpDate(e.date), e.product + (e.kind ? ' — ' + e.kind : ''), e.version >= 2 ? stageName(e.stageId) : '—',
+    e.version >= 2 ? `${rpInt(e.grade1)} × ${money(e.price1)}` : `${rpInt(rpG1(e))} × ${money(e.price)}`, e.version >= 2 ? `${rpInt(e.grade2)} × ${money(e.price2)}` : '—',
+    money(e.value), money(e.peelingDeduction), money(e.otherDeduction), money(e.insurance), money(e.net), (e.stage === 8 ? (e.payout ? 'تم الصرف' : e.adminApproved ? 'معتمد (مدير النظام)' : 'معتمد') : 'قيد الاعتماد') + (e.adminEdited ? ' *' : '')]);
+  const chunks = rpSplit(rows, 22, 38), total = 2 + chunks.length;
+
   // ---- page 1: analysis
   const bars = dayRows.map(({ d, t }) => {
     const fill = el('i'); fill.style.width = (t.gross * 100 / maxDay) + '%';
@@ -71,7 +96,7 @@ function machineReport(m, from, days, list) {
   const stageTable = rpTable(['المرحلة', `درجة أولى (${u})`, `درجة ثانية (${u})`, 'القيمة (جنيه)', 'نسبة المرحلة', 'مؤشر'],
     stageRows.map(({ id, t }) => { const p = rpPct(t.gross, all.gross); return [stageName(id), rpInt(t.g1), rpInt(t.g2), money(t.gross), p.toFixed(1) + '%', rpDonut(p, rpColor(p), 34)]; }),
     ['الإجمالي', rpInt(all.g1), rpInt(all.g2), money(all.gross), '100%', '']);
-  const p1 = rpPage(1, 3, badge, 'تحليل إنتاج أسبوعي', sub, [
+  const p1 = rpPage(1, total, badge, 'تحليل إنتاج أسبوعي', sub, [
     rpInfo([['الماكينة / القسم', `${mname(m)} — ${dept}`], ['أسطى الماكينة', masters], ['الأسبوع (أربعاء – ثلاثاء)', week], ['عدد الكشوف', `${all.n} (معتمد ${approved.length})`]]),
     el('div', { class: 'rp-grid4' }, rpRing('جودة الإنتاج (درجة أولى)', q, rpColor(q), `${rpInt(all.g1)} من ${rpInt(all.g1 + all.g2)} ${u}`, `درجة ثانية ${rpInt(all.g2)}`),
       rpRing('نسبة الكشوف المعتمدة', ap, rpColor(ap), `${approved.length} من ${list.length} كشف`, `صافي معتمد ${money(ok.net)}`),
@@ -90,32 +115,33 @@ function machineReport(m, from, days, list) {
     rpSign(['مسجل الإنتاج', 'التكاليف', 'رئيس المرتبات', 'مدير الموارد البشرية']),
   ]);
 
-  // ---- page 2: weekly account statement
-  const status = e => (e.stage === 8 ? (e.payout ? 'تم الصرف' : e.adminApproved ? 'معتمد (مدير النظام)' : 'معتمد') : 'قيد الاعتماد');
-  const rows = list.slice().sort((a, b) => a.date.localeCompare(b.date)).map(e => [
-    rpDate(e.date), e.product + (e.kind ? ' — ' + e.kind : ''), e.version >= 2 ? stageName(e.stageId) : '—',
-    e.version >= 2 ? `${rpInt(e.grade1)} × ${money(e.price1)}` : `${rpInt(rpG1(e))} × ${money(e.price)}`, e.version >= 2 ? `${rpInt(e.grade2)} × ${money(e.price2)}` : '—',
-    money(e.value), money(e.peelingDeduction), money(e.otherDeduction), money(e.insurance), money(e.net), status(e)]);
+  // ---- page 2 (and continuation pages): weekly account statement
   const byWorker = new Map();
   for (const e of list) for (const s of e.shares) { const w = byWorker.get(s.name) ?? { before: 0, ins: 0 }; w.before += Math.round((s.amount + s.insurance) * 100); w.ins += Math.round(s.insurance * 100); byWorker.set(s.name, w); }
   const wrows = [...byWorker].map(([n, w]) => [n, money(w.before / 100), money(w.ins / 100), money((w.before - w.ins) / 100)]);
-  const p2 = rpPage(2, 3, badge, 'كشف حساب إنتاج أسبوعي', sub, [
-    rpInfo([['الماكينة / القسم', `${mname(m)} — ${dept}`], ['أسطى الماكينة', masters], ['الأسبوع', week], ['موعد الصرف (الخميس)', rpDate(addDays(from, 8))]]),
-    el('div', { class: 'rp-grid4' }, rpStat('إجمالي قيمة الإنتاج', money(all.gross) + ' ج.م'), rpStat('الخصومات', money(ded) + ' ج.م', `تسليخ ${money(all.pd)} · أخرى ${money(all.od)}`), rpStat('التأمينات', money(all.ins) + ' ج.م'), rpStat('الصافي', money(all.net) + ' ج.م', 'المستحق للأسطى', 'rp-net')),
-    rpTitle('بيان الكشوف: الإنتاج المحسوب وسعره والخصومات'),
-    rpTable(['التاريخ', 'الارتكل / النوع', 'المرحلة', 'درجة أولى × السعر', 'درجة ثانية × السعر', 'القيمة', 'تسليخ غير مسموح به', 'خصومات أخرى', 'تأمينات', 'الصافي', 'الحالة'], rows,
-      ['الإجمالي', '', '', rpInt(all.g1) + ' ' + u, rpInt(all.g2) + ' ' + u, money(all.gross), money(all.pd), money(all.od), money(all.ins), money(all.net), ''], 'nw'),
-    list.some(e => e.otherNote) ? el('div', { class: 'rp-note' }, el('b', {}, 'بيان الخصومات الأخرى:'), ...list.filter(e => e.otherNote).map(e => el('p', {}, `${rpDate(e.date)} — ${e.otherNote}: ${money(e.otherDeduction)} جنيه`))) : null,
-    rpTitle('توزيع المستحق على العاملين'),
-    rpTable(['العامل', 'النصيب بعد خصم التسليخ والأخرى', 'تأمينات', 'الصافي المستحق'], wrows, ['الإجمالي', money(sum(wrows, r => Number(r[1].replaceAll(',', '')))), money(all.ins), money(all.net)]),
-    rpSign(['مسجل الإنتاج', 'مهندس الإنتاج', 'التكاليف', 'مدير الموارد البشرية']),
-  ]);
+  const tHead = ['التاريخ', 'الارتكل / النوع', 'المرحلة', 'درجة أولى × السعر', 'درجة ثانية × السعر', 'القيمة', 'تسليخ غير مسموح به', 'خصومات أخرى', 'تأمينات', 'الصافي', 'الحالة'];
+  const tFoot = ['الإجمالي', '', '', rpInt(all.g1) + ' ' + u, rpInt(all.g2) + ' ' + u, money(all.gross), money(all.pd), money(all.od), money(all.ins), money(all.net), ''];
+  const p2s = chunks.map((chunk, k) => {
+    const last = k === chunks.length - 1;
+    return rpPage(2 + k, total, badge, 'كشف حساب إنتاج أسبوعي' + (k ? ' (تابع)' : ''), sub, [
+      k === 0 ? rpInfo([['الماكينة / القسم', `${mname(m)} — ${dept}`], ['أسطى الماكينة', masters], ['الأسبوع', week], ['موعد الصرف (الخميس)', rpDate(addDays(from, 8))]]) : null,
+      k === 0 ? el('div', { class: 'rp-grid4' }, rpStat('إجمالي قيمة الإنتاج', money(all.gross) + ' ج.م'), rpStat('الخصومات', money(ded) + ' ج.م', `تسليخ ${money(all.pd)} · أخرى ${money(all.od)}`), rpStat('التأمينات', money(all.ins) + ' ج.م'), rpStat('الصافي', money(all.net) + ' ج.م', 'المستحق للأسطى', 'rp-net')) : null,
+      rpTitle('بيان الكشوف: الإنتاج المحسوب وسعره والخصومات'),
+      rpTable(tHead, chunk, last ? tFoot : null, 'nw'),
+      ...(last ? [
+        list.some(e => e.otherNote) ? el('div', { class: 'rp-note' }, el('b', {}, 'بيان الخصومات الأخرى:'), ...list.filter(e => e.otherNote).map(e => el('p', {}, `${rpDate(e.date)} — ${e.otherNote}: ${money(e.otherDeduction)} جنيه`))) : null,
+        list.some(e => e.adminEdited) ? el('div', { class: 'rp-admin' }, 'تنبيه: ' + list.filter(e => e.adminEdited).length + ' كشف عُدّل بواسطة مدير النظام بعد الاعتماد (راجع سجل الكشف).') : null,
+        rpTitle('توزيع المستحق على العاملين'),
+        rpTable(['العامل', 'النصيب بعد خصم التسليخ والأخرى', 'تأمينات', 'الصافي المستحق'], wrows, ['الإجمالي', money(sum(wrows, r => Number(r[1].replaceAll(',', '')))), money(all.ins), money(all.net)]),
+        rpSign(['مسجل الإنتاج', 'مهندس الإنتاج', 'التكاليف', 'مدير الموارد البشرية'])] : []),
+    ]);
+  });
 
   // ---- page 3: receipt of money and distribution responsibility
   const rec = new Map();
   for (const e of approved) for (const s of e.shares) { const w = rec.get(s.name) ?? { amount: 0, ins: 0 }; w.amount += Math.round(s.amount * 100); w.ins += Math.round(s.insurance * 100); rec.set(s.name, w); }
   const rrows = [...rec].map(([n, w]) => [n, money(w.ins / 100), money(w.amount / 100), '', '']);
-  const p3 = rpPage(3, 3, badge, 'إقرار استلام وصرف مستحقات الإنتاج', sub, [
+  const p3 = rpPage(total, total, badge, 'إقرار استلام وصرف مستحقات الإنتاج', sub, [
     rpInfo([['أسطى الماكينة', masters], ['الماكينة / القسم', `${mname(m)} — ${dept}`], ['الأسبوع', week], ['كشوف الإقرار', `${approved.length} معتمد من ${list.length}` + (approved.some(e => e.adminApproved) ? ` (منها ${approved.filter(e => e.adminApproved).length} باعتماد مدير النظام)` : '')]]),
     approved.length < list.length ? el('div', { class: 'rp-warn' }, `تنبيه: ${list.length - approved.length} كشف لم يُعتمد نهائياً بعد، والإقرار أدناه يشمل الكشوف المعتمدة فقط.`) : null,
     el('div', { class: 'rp-grid4' }, rpStat('قيمة الكشوف المعتمدة', money(ok.gross) + ' ج.م'), rpStat('الخصومات', money(ok.pd + ok.od) + ' ج.م'), rpStat('التأمينات', money(ok.ins) + ' ج.م'), rpStat('صافي المبلغ المستلم', money(ok.net) + ' ج.م', 'يُصرف يوم الخميس', 'rp-net')),
@@ -129,5 +155,5 @@ function machineReport(m, from, days, list) {
     el('div', { class: 'rp-grid3' }, el('div', { class: 'rp-card rp-line' }, el('span', {}, 'اسم الأسطى'), el('i')), el('div', { class: 'rp-card rp-line' }, el('span', {}, 'الرقم القومي'), el('i')), el('div', { class: 'rp-card rp-line' }, el('span', {}, 'تاريخ الاستلام'), el('i'))),
     rpSign(['توقيع أسطى الماكينة', 'مسؤول الصرف', 'مدير الموارد البشرية']),
   ]);
-  printArea(p1, p2, p3);
+  printArea(p1, ...p2s, p3);
 }

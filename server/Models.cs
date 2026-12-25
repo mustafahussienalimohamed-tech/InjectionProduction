@@ -80,6 +80,10 @@ public class Entry
     public DateTime? AdminApprovedUtc { get; set; }
     public string AdminSkipped { get; set; } = ""; // names of the stages that were skipped
     public string AdminReason { get; set; } = "";
+    public bool AdminEdited { get; set; }          // edited by the administrator after the entry had left the recording stage
+    public string AdminEditedBy { get; set; } = "";
+    public DateTime? AdminEditedUtc { get; set; }
+    public string AdminEditReason { get; set; } = "";
     public string StageText => Void ? "ملغى" : AdminApproved && Stage >= Roles.Final ? "معتمد نهائياً من مدير النظام" : Roles.StageName(Stage);
     public bool Emergency { get; set; } // entered by the administrator while the normal flow was unavailable
     public string Payout { get; set; } = PayStatus.None;

@@ -141,6 +141,7 @@ function entryForm() {
   const product = el('input', { required: true, maxLength: 100, value: e?.product ?? '' });
   const kind = el('input', { required: true, maxLength: 100, value: e?.kind ?? '' });
   const notes = el('input', { maxLength: 1000, value: e?.notes ?? '' });
+  const late = !!e && e.stage > 1, editReason = el('input', { maxLength: 500, required: late });
   const workers = el('div');
   const l1 = el('span'), l2 = el('span'), l3 = el('span'), l4 = el('span'), preview = el('b');
   const refresh = () => {
@@ -162,11 +163,11 @@ function entryForm() {
     workers.append(row); count();
   };
   (e?.workers ?? e?.shares ?? [{}]).forEach(addWorker);
-  return el('section', {}, el('h2', {}, e ? 'تعديل كشف' : 'تسجيل كشف إنتاج'), el('form', { onsubmit: ev => {
+  return el('section', {}, el('h2', {}, e ? 'تعديل كشف' : 'تسجيل كشف إنتاج'), late ? el('div', { class: 'db-alert bad' }, `تعديل بعد الاعتماد (${e.stageName}): سيُسجَّل باسمك مع القيم قبل وبعد، وسيُلغى أي طلب تعديل معلق، وتبقى حالة الاعتماد كما هي.${e.payout ? ' الكشف مصروف بالفعل، راجع المبالغ المصروفة بعد التعديل.' : ''}`) : null, el('form', { onsubmit: ev => {
     ev.preventDefault();
-    const body = { machine: +machine.value, date: date.value, master: master.value, product: product.value, kind: kind.value, stageId: +stage.value, grade1: +g1.value, grade2: +g2.value, peeling: +peel.value, repair: +repair.value, hours: +hours.value, peelingDeduction: +peelDed.value || 0, otherDeduction: +otherDed.value || 0, otherNote: otherNote.value, notes: notes.value, workers: [...workers.children].map(r => ({ name: r.children[0].value, percent: +r.children[1].value, insurance: +r.children[2].value || 0 })) };
+    const body = { editReason: editReason.value, machine: +machine.value, date: date.value, master: master.value, product: product.value, kind: kind.value, stageId: +stage.value, grade1: +g1.value, grade2: +g2.value, peeling: +peel.value, repair: +repair.value, hours: +hours.value, peelingDeduction: +peelDed.value || 0, otherDeduction: +otherDed.value || 0, otherNote: otherNote.value, notes: notes.value, workers: [...workers.children].map(r => ({ name: r.children[0].value, percent: +r.children[1].value, insurance: +r.children[2].value || 0 })) };
     run(async () => { await api(e ? `entries/${e.id}/edit` : 'entries', body); editing = null; page = 'list'; await reload(); }, 'تم الحفظ. اعتمد الكشف من قائمة الكشوف لإرساله.');
-  } }, el('div', { class: 'grid' }, field('الماكينة', machine), field('التاريخ', date), field('اسم أسطى الماكينة', master), field('الارتكل', product), field('النوع', kind), field('المرحلة', stage), field(l1, g1), field(l2, g2), field(l3, peel), field(l4, repair), field('ساعات العمل', hours), field('تسليخ غير مسموح به (خصم بالجنيه)', peelDed), field('خصومات أخرى (جنيه)', otherDed), field('بيان الخصومات الأخرى', otherNote), field('ملاحظات', notes)), el('p', {}, preview), el('h2', {}, 'العاملون ونسبهم وتأميناتهم'), el('p', {}, 'خانة التأمينات تخصم من مستحق العامل المؤمن عليه فقط، وتُخصم من إجمالي ما يستلمه الأسطى.'), workers, el('div', { class: 'row' }, el('button', { type: 'button', class: 'alt', onclick: () => addWorker() }, 'إضافة عامل'), total), el('button', {}, 'حفظ الكشف')));
+  } }, el('div', { class: 'grid' }, field('الماكينة', machine), field('التاريخ', date), field('اسم أسطى الماكينة', master), field('الارتكل', product), field('النوع', kind), field('المرحلة', stage), field(l1, g1), field(l2, g2), field(l3, peel), field(l4, repair), field('ساعات العمل', hours), field('تسليخ غير مسموح به (خصم بالجنيه)', peelDed), field('خصومات أخرى (جنيه)', otherDed), field('بيان الخصومات الأخرى', otherNote), field('ملاحظات', notes), late ? field('سبب التعديل بعد الاعتماد (مطلوب)', editReason) : null), el('p', {}, preview), el('h2', {}, 'العاملون ونسبهم وتأميناتهم'), el('p', {}, 'خانة التأمينات تخصم من مستحق العامل المؤمن عليه فقط، وتُخصم من إجمالي ما يستلمه الأسطى.'), workers, el('div', { class: 'row' }, el('button', { type: 'button', class: 'alt', onclick: () => addWorker() }, 'إضافة عامل'), total), el('button', {}, 'حفظ الكشف')));
 }
 
 function entryCard(e) {
@@ -183,6 +184,7 @@ function entryCard(e) {
       add('تعديل', async () => { editing = e; page = 'entry'; render(); }, 'alt');
       add('إلغاء الكشف', async () => { const r = await askReason('إلغاء الكشف'); if (r !== null) await act(`${url}/void`, { reason: r }, 'تم الإلغاء'); }, 'danger');
     }
+    if (me.role === 0 && e.stage > 1 && !e.void) add('تعديل بعد الاعتماد', async () => { editing = e; page = 'entry'; render(); }, 'alt');
     if (e.stage === me.role && me.role > 1) add('إرجاع للتسجيل', async () => { const r = await askReason('إرجاع الكشف للتسجيل'); if (r !== null) await act(`${url}/return`, { reason: r }, 'تم الإرجاع'); }, 'alt');
     if ((me.role === 3 || me.role === 4) && e.stage === me.role && !e.pending) add('طلب تعديل الكميات', async () => {
       const v2 = e.version >= 2;
@@ -210,6 +212,7 @@ function entryCard(e) {
     (e.deductions > 0 || e.insurance > 0) && el('div', {}, `خصومات: تسليخ غير مسموح به ${money(e.peelingDeduction)} | أخرى ${money(e.otherDeduction)}${e.otherNote ? ' (' + e.otherNote + ')' : ''} | تأمينات ${money(e.insurance)} ← الصافي ${money(e.net)} جنيه`),
     e.version >= 2 && el('div', {}, `الأسطى: ${e.master} | تسليخ ${e.peeling} | تصليح ${e.repair} | ساعات العمل ${e.hours}`),
     el('div', {}, e.shares.map(s => `${s.name} ${s.percent}%: ${money(s.amount)}${s.insurance ? ' (بعد تأمينات ' + money(s.insurance) + ')' : ''}`).join(' | ')),
+    e.adminEdited && el('div', { class: 'rp-admin' }, `عدّل مدير النظام (${e.adminEditedBy}) هذا الكشف بعد الاعتماد في ${new Date(e.adminEditedUtc).toLocaleString('ar-EG')} — السبب: ${e.adminEditReason}`),
     e.adminApproved && el('div', { class: 'rp-admin' }, `اعتمد مدير النظام (${e.adminApprovedBy}) هذا الكشف نهائياً في ${new Date(e.adminApprovedUtc).toLocaleString('ar-EG')} وتخطى: ${e.adminSkipped}${e.adminReason ? ' — السبب: ' + e.adminReason : ''}`),
     e.notes && el('div', {}, 'ملاحظات: ' + e.notes),
     e.pending && el('p', {}, e.version >= 2
@@ -251,7 +254,7 @@ function printArea(...pages) {
   $('print').replaceChildren(...pages);
   const print = () => window.AndroidPrint ? window.AndroidPrint.print() : window.print();
   const images = [...$('print').querySelectorAll('img')].filter(i => !i.complete);
-  Promise.all(images.map(i => new Promise(r => { i.onload = i.onerror = r; }))).then(print);
+  Promise.all(images.map(i => new Promise(r => { i.onload = i.onerror = r; }))).then(() => { try { rpFit(); } catch { } print(); });
 }
 const heading = title => [el('img', { src: 'logo.png', width: 120 }), el('h2', {}, title)];
 
@@ -262,19 +265,34 @@ function printReceipt(list, title) {
   for (const e of list) for (const s of e.shares) { totals.set(s.name, (totals.get(s.name) ?? 0) + Math.round(s.amount * 100)); insBy.set(s.name, (insBy.get(s.name) ?? 0) + Math.round(s.insurance * 100)); }
   const total = money(sum(list, e => e.net));
   const gross = sum(list, e => e.value), ded = sum(list, e => e.deductions), ins = sum(list, e => e.insurance);
+  const rows = [...totals].map(([n, c]) => [n, money((insBy.get(n) ?? 0) / 100), money(c / 100), '', '']);
+  const badge = list.every(e => e.payout) ? 'تم الصرف' : 'معتمد للصرف';
   printArea(
-    el('div', { class: 'page' }, heading('إقرار استلام ومسؤولية توزيع مستحقات الإنتاج'), el('p', {}, title), el('p', {}, `إجمالي قيمة الكشوف: ${money(gross)} | تسليخ غير مسموح به وخصومات أخرى: ${money(ded)} | تأمينات: ${money(ins)}`), el('p', {}, `الصافي المستلم: ${total} جنيه`), el('p', {}, 'أقر أنا / .................................... باستلام المبلغ لتوزيعه على العاملين بالكشف طبقاً للمبالغ المعتمدة، وأتحمل مسؤولية التوزيع وإعادة المتبقي وتقديم كشف موقع من العاملين بما يفيد الاستلام.'), el('p', {}, 'توقيع الأسطى: ....................      مسؤول الصرف: ....................')),
-    el('div', { class: 'page' }, heading('كشف التوزيع'), el('p', {}, title), table(['العامل', 'تأمينات (خصم)', 'المستحق (جنيه)', 'التوقيع'], [...totals].map(([n, c]) => [n, money((insBy.get(n) ?? 0) / 100), money(c / 100), ''])), el('p', {}, `الإجمالي الصافي: ${total} جنيه`)));
+    rpPage(1, 2, badge, 'إقرار استلام ومسؤولية توزيع مستحقات الإنتاج', '', [
+      rpInfo([['البيان', title], ['عدد الكشوف المعتمدة', String(list.length)], ['الصافي المستلم', total + ' جنيه'], ['تاريخ الإقرار', rpDate(today())]]),
+      el('div', { class: 'rp-grid4' }, rpStat('إجمالي قيمة الكشوف', money(gross) + ' ج.م'), rpStat('تسليخ غير مسموح به وخصومات أخرى', money(ded) + ' ج.م'), rpStat('تأمينات', money(ins) + ' ج.م'), rpStat('الصافي المستلم', total + ' ج.م', '', 'rp-net')),
+      rpTitle('إقرار'),
+      el('div', { class: 'rp-note' }, el('p', {}, 'أقر أنا / .................................... باستلام المبلغ لتوزيعه على العاملين بالكشف طبقاً للمبالغ المعتمدة، وأتحمل مسؤولية التوزيع وإعادة المتبقي وتقديم كشف موقع من العاملين بما يفيد الاستلام.')),
+      rpSign(['توقيع الأسطى', 'مسؤول الصرف', 'مدير الموارد البشرية']),
+    ]),
+    rpPage(2, 2, badge, 'كشف توزيع مستحقات العاملين', '', [
+      rpInfo([['البيان', title], ['الإجمالي الصافي', total + ' جنيه']]),
+      rpTable(['العامل', 'تأمينات (خصم)', 'المستحق (جنيه)', 'التوقيع بالاستلام', 'التاريخ'], rows, ['الإجمالي', money(ins), total, '', '']),
+      rpSign(['توقيع الأسطى', 'مسؤول الصرف']),
+    ]));
 }
 
 // Paper sheet for manual signatures (used when the system is down). Printable at any stage.
 function printSheet(e) {
-  const sign = ROLES.slice(1).map(r => [r, '', '']);
-  printArea(el('div', { class: 'page' }, heading('كشف إنتاج للتوقيع اليدوي'),
-    table(['البند', 'القيمة'], [['القسم / الماكينة', mname(e.machine)], ['التاريخ', e.date], ...(e.version >= 2 ? [['اسم أسطى الماكينة', e.master], ['الارتكل', e.product], ['النوع', e.kind], ['المرحلة', stageName(e.stageId)], [`درجة أولى (${unit(e.machine)}) × ${money(e.price1)}`, e.grade1], [`درجة تانية (${unit(e.machine)}) × ${money(e.price2)}`, e.grade2], ['تسليخ', e.peeling], ['تصليح', e.repair], ['ساعات العمل', e.hours], ['تسليخ غير مسموح به (خصم)', money(e.peelingDeduction)], ['خصومات أخرى' + (e.otherNote ? ' — ' + e.otherNote : ''), money(e.otherDeduction)], ['تأمينات', money(e.insurance)]] : [['الوردية', e.shift], ['الارتكل', e.product], ['النوع', e.kind], [`الإنتاج المقبول (${unit(e.machine)})`, e.produced - e.rejected], [`الإنتاج الهالك (${unit(e.machine)})`, e.rejected], ['سعر الوحدة', money(e.price)]]), ['القيمة', money(e.value) + ' جنيه'], ['الصافي بعد الخصومات', money(e.net) + ' جنيه'], ['ملاحظات', e.notes || '']]),
-    el('h2', {}, 'العاملون'), table(['العامل', 'النسبة', 'تأمينات', 'المستحق (جنيه)', 'التوقيع'], e.shares.map(s => [s.name, s.percent + '%', money(s.insurance), money(s.amount), ''])),
-    el('h2', {}, 'الاعتمادات'), table(['الجهة', 'الاسم', 'التوقيع / التاريخ'], sign),
-    el('p', {}, e.emergency ? 'إدخال طارئ بواسطة المدير' : '')));
+  const u = unit(e.machine);
+  const items = [['القسم / الماكينة', mname(e.machine)], ['التاريخ', e.date], ...(e.version >= 2 ? [['اسم أسطى الماكينة', e.master], ['الارتكل', e.product], ['النوع', e.kind], ['المرحلة', stageName(e.stageId)], [`درجة أولى (${u}) × ${money(e.price1)}`, e.grade1], [`درجة تانية (${u}) × ${money(e.price2)}`, e.grade2], ['تسليخ', e.peeling], ['تصليح', e.repair], ['ساعات العمل', e.hours], ['تسليخ غير مسموح به (خصم)', money(e.peelingDeduction)], ['خصومات أخرى' + (e.otherNote ? ' — ' + e.otherNote : ''), money(e.otherDeduction)], ['تأمينات', money(e.insurance)]] : [['الوردية', e.shift], ['الارتكل', e.product], ['النوع', e.kind], [`الإنتاج المقبول (${u})`, e.produced - e.rejected], [`الإنتاج الهالك (${u})`, e.rejected], ['سعر الوحدة', money(e.price)]]), ['ملاحظات', e.notes || '—']];
+  printArea(rpPage(1, 1, e.emergency ? 'إدخال طارئ' : 'كشف يدوي', 'كشف إنتاج للتوقيع اليدوي', mname(e.machine), [
+    rpInfo([['الماكينة', mname(e.machine)], ['التاريخ', rpDate(e.date)], ['الأسطى', e.master || '—'], ['حالة الكشف', e.stageName]]),
+    el('div', { class: 'rp-grid3' }, rpStat('القيمة', money(e.value) + ' ج.م'), rpStat('الخصومات والتأمينات', money(e.deductions + e.insurance) + ' ج.م'), rpStat('الصافي', money(e.net) + ' ج.م', '', 'rp-net')),
+    rpTitle('بيانات الكشف'), rpTable(['البند', 'القيمة'], items.map(([k, v]) => [k, String(v)]), null, 'nw'),
+    rpTitle('العاملون'), rpTable(['العامل', 'النسبة', 'تأمينات', 'المستحق (جنيه)', 'التوقيع'], e.shares.map(s => [s.name, s.percent + '%', money(s.insurance), money(s.amount), '']), ['الإجمالي', '', money(e.insurance), money(e.net), '']),
+    rpTitle('الاعتمادات'), rpTable(['الجهة', 'الاسم', 'التوقيع / التاريخ'], ROLES.slice(1).map(r => [r, '', '']), null, 'sig'),
+  ]));
 }
 
 let range = { from: '', to: '', machine: 0 };

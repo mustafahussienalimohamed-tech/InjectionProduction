@@ -13,7 +13,7 @@ public record PasswordChange(string? Current, string? Password);
 public record UserInput(string? Name, string? Password, int Role, List<int>? Machines, bool Disabled);
 public record EntryInput(int Machine, DateOnly Date, string? Product, string? Shift, decimal Produced, decimal Rejected, List<Worker>? Workers, string? Notes, string? Kind = null,
     string? Master = null, int StageId = 0, decimal Grade1 = 0, decimal Grade2 = 0, decimal Peeling = 0, decimal Repair = 0, decimal Hours = 0,
-    decimal PeelingDeduction = 0, decimal OtherDeduction = 0, string? OtherNote = null);
+    decimal PeelingDeduction = 0, decimal OtherDeduction = 0, string? OtherNote = null, string? EditReason = null);
 public record StageInput(int? Id, string? Name, int Department, decimal Price1, decimal Price2, bool Active);
 public record Note(string? Reason);
 public record FileInput(string? Name, string? Data); // Data is base64
@@ -56,7 +56,7 @@ public static class Api
             e.Id, e.Machine, e.Date, e.Product, e.Kind, e.Version, e.Master, e.StageId, e.Grade1, e.Grade2, e.Price1, e.Price2, e.Peeling, e.Repair, e.Hours, e.PeelingDeduction, e.OtherDeduction, e.OtherNote, e.Deductions, e.Insurance, e.Net, e.Shift, e.Produced, e.Rejected, e.Price, e.Value, e.Notes, e.Stage, e.Void, e.Emergency, e.Payout, e.ProofId, e.Changes,
             Pending = e.Pending(),
             StageName = e.StageText,
-            e.AdminApproved, e.AdminApprovedBy, e.AdminApprovedUtc, e.AdminSkipped, e.AdminReason,
+            e.AdminApproved, e.AdminApprovedBy, e.AdminApprovedUtc, e.AdminSkipped, e.AdminReason, e.AdminEdited, e.AdminEditedBy, e.AdminEditedUtc, e.AdminEditReason,
             Shares = e.Shares()
         };
         static string Text(string? s, int max, string what, bool required = true)
@@ -271,16 +271,27 @@ public static class Api
             Store.Log(db, me.Name, "created", e.Id, (e.Emergency ? "إدخال طارئ بواسطة المدير\n" : "") + string.Join(" | ", Snap(db, e).Where(kv => kv.Value.Length > 0 && kv.Key is "الماكينة" or "الارتكل" or "المرحلة" or "درجة أولى" or "درجة ثانية").Select(kv => $"{kv.Key}: {kv.Value}")) + $" | صافي الكشف: {e.Net:N2}");
             return Results.Ok(new { e.Id });
         }));
-        // Only a draft (not yet approved by the recorder, or returned to them) can be edited.
+        // A draft can be edited by the recorder or the administrator. The administrator can also edit an entry after approval (even after payout);
+        // that is recorded with a reason, the pending change request (if any) is cancelled, and the stage is kept.
         api.MapPost("/entries/{id}/edit", (string id, EntryInput n, HttpContext c) => store.Write(db =>
         {
             var me = Require(db, c, Roles.Recorder, Roles.Admin);
             var e = Active(db, me, id);
-            if (e.Stage != Roles.Recorder) throw new ApiError("لا يمكن تعديل كشف بعد اعتماد التسجيل", 409);
+            var late = e.Stage != Roles.Recorder;
+            if (late && me.Role != Roles.Admin) throw new ApiError("لا يمكن تعديل كشف بعد اعتماد التسجيل", 409);
             if (!me.Sees(n.Machine)) throw new ApiError("الماكينة غير مخصصة لك", 403);
+            var reason = late ? Text(n.EditReason, 500, "سبب التعديل بعد الاعتماد") : "";
             var before = Snap(db, e);
+            var stageBefore = e.StageText; var paid = e.Payout != PayStatus.None;
             Fill(db, e, n);
-            Store.Log(db, me.Name, "edited", e.Id, Diff(before, Snap(db, e)));
+            var note = "";
+            if (late)
+            {
+                if (e.Pending() is { } p) { p.Status = "cancelled"; p.Decider = me.Name; p.DecisionUtc = DateTime.UtcNow; p.DecisionReason = "أُلغي بتعديل مدير النظام"; note += "\nأُلغي طلب تعديل كان معلقاً"; }
+                e.AdminEdited = true; e.AdminEditedBy = me.Name; e.AdminEditedUtc = DateTime.UtcNow; e.AdminEditReason = reason;
+                note = $"\nتعديل من مدير النظام بعد الاعتماد (حالة الكشف: {stageBefore}){(paid ? " — الكشف كان مصروفاً، راجع المبالغ المصروفة" : "")}{note}\nالسبب: {reason}";
+            }
+            Store.Log(db, me.Name, "edited", e.Id, Diff(before, Snap(db, e)) + note);
             return Results.Ok();
         }));
         api.MapPost("/entries/{id}/void", (string id, Note n, HttpContext c) => store.Write(db =>

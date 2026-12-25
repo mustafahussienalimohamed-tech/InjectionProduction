@@ -159,14 +159,17 @@ function periodReport(list, from, to, machineId) {
   const wt = new Map();
   for (const e of list) for (const s of e.shares) wt.set(s.name, (wt.get(s.name) ?? 0) + Math.round(s.amount * 100));
   const sub = `${rpDate(from)} – ${rpDate(to)}`;
-  const first = rpPage(1, 2, `${a.n} كشف`, 'تقرير الإنتاج', sub, [
-    rpInfo([['الفترة', `من ${rpDate(from)} إلى ${rpDate(to)}`], ['الماكينة', machineId ? mname(machineId) : 'كل الماكينات'], ['إجمالي القيمة', money(a.gross) + ' جنيه'], ['الصافي بعد الخصومات', money(a.net) + ' جنيه']]),
-    ...dbKpis(a), dbAlerts(list, a),
-    rpTitle('تفصيل الكشوف'),
-    rpTable(['التاريخ', 'الماكينة', 'الأسطى', 'الارتكل', 'النوع', 'المرحلة', 'أولى', 'ثانية', 'تسليخ', 'تصليح', '% تصليح', 'ساعات', 'القيمة', 'الخصومات', 'الصافي', 'الحالة'], rows,
-      ['الإجمالي', '', '', '', '', '', rpInt(a.g1), rpInt(a.g2), rpInt(a.peel), rpInt(a.repair), a.p2 ? a.repairPct.toFixed(2) + '%' : '—', rpInt(a.hours), money(a.gross), money(a.ded), money(a.net), ''], 'fit')]);
-  const second = rpPage(2, 2, `${a.n} كشف`, 'تقرير الإنتاج', sub, [
-    el('div', { class: 'db-two' }, dbSection('حسب الماكينة', dbBars(dbGroup(list, e => mname(e.machine)), 8)), dbSection('حسب الارتكل', dbBars(dbGroup(list, e => e.product), 8))),
-    rpTitle('مستحقات العاملين'), rpTable(['العامل', 'المستحق (جنيه)'], [...wt].map(([n, c]) => [n, money(c / 100)]), ['الإجمالي', money(sum([...wt.values()], c => c) / 100)])]);
-  printArea(first, second);
+  const chunks = rpSplit(rows, 13, 36), lastRows = chunks[chunks.length - 1].length;
+  const merge = lastRows <= (chunks.length === 1 ? 6 : 14), total = merge ? chunks.length : chunks.length + 1; // short tail shares the last table page, so no near-empty sheet is added
+  const head = ['التاريخ', 'الماكينة', 'الأسطى', 'الارتكل', 'النوع', 'المرحلة', 'أولى', 'ثانية', 'تسليخ', 'تصليح', '% تصليح', 'ساعات', 'القيمة', 'الخصومات', 'الصافي', 'الحالة'];
+  const foot = ['الإجمالي', '', '', '', '', '', rpInt(a.g1), rpInt(a.g2), rpInt(a.peel), rpInt(a.repair), a.p2 ? a.repairPct.toFixed(2) + '%' : '—', rpInt(a.hours), money(a.gross), money(a.ded), money(a.net), ''];
+  const tail = () => [el('div', { class: 'db-two' }, dbSection('حسب الماكينة', dbBars(dbGroup(list, e => mname(e.machine)), 6)), dbSection('حسب الارتكل', dbBars(dbGroup(list, e => e.product), 6))),
+    rpTitle('مستحقات العاملين'), rpTable(['العامل', 'المستحق (جنيه)'], [...wt].map(([n, c]) => [n, money(c / 100)]), ['الإجمالي', money(sum([...wt.values()], c => c) / 100)])];
+  const pages = chunks.map((chunk, k) => rpPage(k + 1, total, `${a.n} كشف`, 'تقرير الإنتاج' + (k ? ' (تابع)' : ''), sub, [
+    k === 0 ? rpInfo([['الفترة', `من ${rpDate(from)} إلى ${rpDate(to)}`], ['الماكينة', machineId ? mname(machineId) : 'كل الماكينات'], ['إجمالي القيمة', money(a.gross) + ' جنيه'], ['الصافي بعد الخصومات', money(a.net) + ' جنيه']]) : null,
+    ...(k === 0 ? [...dbKpis(a), dbAlerts(list, a)] : []),
+    rpTitle('تفصيل الكشوف'), rpTable(head, chunk, k === chunks.length - 1 ? foot : null, 'fit'),
+    ...(merge && k === chunks.length - 1 ? tail() : [])]));
+  if (!merge) pages.push(rpPage(total, total, `${a.n} كشف`, 'تقرير الإنتاج', sub, tail()));
+  printArea(...pages);
 }

@@ -234,6 +234,15 @@ check("garbage restore rejected", raw(admin, "restore", b"PKnotzip")[0] == 400)
 s_, r_ = raw(admin, "restore", zipb); check("restore ok", s_ == 200 and r_["count"] == n_before, r_)
 admin = C(); check("login again after restore", admin.call("login", {"name": "admin", "password": ADMIN_PW})[0] == 200)
 check("data is back to the backup", len(admin.call("entries")[1]) == n_before and not any(e["product"] == "بعد النسخة" for e in admin.call("entries")[1]))
+# administrator edits an entry after final approval
+ed = {**dd, "grade1": 410, "editReason": "تصحيح خطأ في العدد"}
+check("recorder cannot edit after approval", users["rec"].call(f"entries/{did}/edit", ed)[0] in (403, 409))
+check("admin edit after approval needs a reason", admin.call(f"entries/{did}/edit", {**dd, "grade1": 410})[0] == 400)
+check("admin edits after approval", admin.call(f"entries/{did}/edit", ed)[0] == 200)
+e = [x for x in admin.call("entries")[1] if x["id"] == did][0]
+check("stage kept, edit flagged, value recomputed", e["stage"] == 8 and e["adminEdited"] and e["adminEditedBy"] == "admin" and e["grade1"] == 410 and e["value"] == 410 * 10 + 100 * 6 and e["adminEditReason"] == "تصحيح خطأ في العدد", e)
+lg = [x for x in admin.call(f"entries/{did}/history")[1] if x["action"] == "edited"][-1]["detail"]
+check("late edit log has before/after and the reason", "درجة أولى: 400 ← 410" in lg and "بعد الاعتماد" in lg and "تصحيح خطأ في العدد" in lg, lg)
 # lockout
 lk = C(); [lk.call("login", {"name": "master", "password": "bad"}) for _ in range(5)]
 check("account lockout", C().call("login", {"name": "master", "password": PW})[0] == 429)
