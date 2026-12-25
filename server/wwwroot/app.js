@@ -127,17 +127,6 @@ function loginView() {
 
 const needsMe = e => !e.void && (e.stage === me.role || (me.role === 5 && e.stage === 8 && e.payout !== 'distributed'));
 
-function dashboard() {
-  const from = weekStart(today()), week = live().filter(e => e.date >= from && e.date <= addDays(from, 6));
-  const stat = (title, value, target) => el('section', { class: 'stat', onclick: () => go(target) }, title, el('b', {}, value));
-  const max = Math.max(1, ...seenMachines().map(m => sum(week.filter(e => e.machine === m), e => e.value)));
-  return [
-    el('div', { class: 'grid' }, stat('قيمة إنتاج الأسبوع (جنيه)', money(sum(week, e => e.value)), 'week'), stat('الكمية المقبولة هذا الأسبوع', sum(week, e => e.produced - e.rejected).toLocaleString('en-US'), 'week'), stat('بانتظار الاعتماد', live().filter(e => e.stage < 8).length, 'list'), stat('مطلوب منك', entries.filter(needsMe).length, 'list')),
-    el('section', {}, el('h2', {}, 'قيمة إنتاج الأسبوع حسب الماكينة'), seenMachines().map(m => { const v = sum(week.filter(e => e.machine === m), e => e.value); const fill = el('i'); fill.style.width = (v * 100 / max) + '%'; return el('div', {}, `${mname(m)} — ${money(v)}`, el('div', { class: 'bar' }, fill)); })),
-    el('section', {}, el('h2', {}, 'أحدث الكشوف'), table(['الماكينة', 'التاريخ', 'المنتج', 'القيمة', 'المرحلة'], live().slice(0, 10).map(e => [mname(e.machine), e.date, e.product, money(e.value), e.stageName])))
-  ];
-}
-
 function entryForm() {
   const e = editing;
   const machine = machineSelect(myMachines(), e?.machine);
@@ -302,7 +291,7 @@ function reports() {
     return table(['العامل', 'المستحق'], [...totals].map(([n, c]) => [n, money(c / 100)]));
   };
   const total = `إجمالي قيمة الإنتاج: ${money(sum(list, e => e.value))} جنيه`;
-  return el('section', {}, el('h2', {}, 'تقارير الإنتاج'), el('div', { class: 'row' }, field('من', from), field('إلى', to), field('الماكينة', machine), button('طباعة / حفظ PDF', async () => printArea(el('div', {}, heading('تقرير الإنتاج'), el('p', {}, `الفترة: ${range.from} إلى ${range.to}`), el('p', {}, total), summary(), el('h2', {}, 'مستحقات العاملين'), workers()))), el('a', { class: 'button', href: `/api/report.csv?from=${range.from}&to=${range.to}&machine=${range.machine}`, download: '' }, 'تصدير CSV')), el('p', {}, el('b', {}, total)), summary(), el('h2', {}, 'مستحقات العاملين'), workers());
+  return el('section', {}, el('h2', {}, 'تقارير الإنتاج'), el('div', { class: 'row' }, field('من', from), field('إلى', to), field('الماكينة', machine), button('طباعة / حفظ PDF (ملوّن)', async () => { if (!list.length) throw Error('لا توجد كشوف في الفترة'); periodReport(list, range.from, range.to, range.machine); }), el('a', { class: 'button', href: `/api/report.csv?from=${range.from}&to=${range.to}&machine=${range.machine}`, download: '' }, 'تصدير CSV')), el('p', {}, el('b', {}, total)), summary(), el('h2', {}, 'مستحقات العاملين'), workers());
 }
 
 function dataTools() {
