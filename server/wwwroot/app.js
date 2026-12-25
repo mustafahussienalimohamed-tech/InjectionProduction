@@ -236,18 +236,23 @@ function listView() {
   return el('section', {}, el('h2', {}, 'الكشوف والاعتمادات'), el('div', { class: 'row' }, m, text, el('label', {}, 'المطلوب مني فقط', mine), button('تحديث', reload, 'alt')), results);
 }
 
-let weekDate = today();
+let weekRange = { from: '', to: '' };
 function weekView() {
-  const from = weekStart(weekDate), days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(from, i));
-  const inWeek = live().filter(e => e.date >= from && e.date <= days[6]);
-  const picker = el('input', { type: 'date', value: weekDate, onchange: ev => { weekDate = ev.target.value || today(); render(); } });
+  weekRange.from ||= weekStart(today()); weekRange.to ||= addDays(weekRange.from, 6);
+  const from = weekRange.from, to = weekRange.to, days = []; for (let d = from; d <= to && days.length < 62; d = addDays(d, 1)) days.push(d);
+  const isWeek = days.length === 7 && from === weekStart(from), showDays = days.length <= 10;
+  const inWeek = live().filter(e => e.date >= from && e.date <= to);
+  const setRange = (f, t) => { if (!f || !t) return; weekRange = f <= t ? { from: f, to: t } : { from: t, to: f }; render(); };
+  const pf = el('input', { type: 'date', value: from, onchange: ev => setRange(ev.target.value, to) }), pt = el('input', { type: 'date', value: to, onchange: ev => setRange(from, ev.target.value) });
+  const w0 = weekStart(today());
   const rows = seenMachines().map(m => {
     const list = inWeek.filter(e => e.machine === m);
     const due = list.filter(e => e.stage === 8 && !e.payout);
-    const action = el('div', {}, me.role === 5 && due.length ? button(`صرف ${money(sum(due, e => e.net))}`, async () => { if (await ask('تأكيد الصرف للأسطى', el('p', {}, `${mname(m)}: ${due.length} كشف بصافي ${money(sum(due, e => e.net))} جنيه بعد الخصومات. لا تسجل إلا بعد التسليم الفعلي.`))) await act('payouts', { machine: m, weekStart: from }, 'تم تسجيل الصرف'); }) : '', list.length ? button('تقرير الماكينة (3 أوراق)', async () => machineReport(m, from, days, list)) : '', list.length ? button('إقرار الأسبوع', async () => printReceipt(list.filter(e => e.stage === 8), `${mname(m)} — أسبوع ${from} إلى ${days[6]}`), 'alt') : '');
-    return [mname(m), ...days.map(d => { const x = list.filter(e => e.date === d); return x.length ? sum(x, e => e.produced - e.rejected).toLocaleString('en-US') : '—'; }), money(sum(list, e => e.net)), money(sum(list.filter(e => e.stage === 8), e => e.net)), action];
+    const action = el('div', {}, me.role === 5 && due.length && isWeek ? button(`صرف ${money(sum(due, e => e.net))}`, async () => { if (await ask('تأكيد الصرف للأسطى', el('p', {}, `${mname(m)}: ${due.length} كشف بصافي ${money(sum(due, e => e.net))} جنيه بعد الخصومات. لا تسجل إلا بعد التسليم الفعلي.`))) await act('payouts', { machine: m, weekStart: from }, 'تم تسجيل الصرف'); }) : '', list.length ? button('تقرير الماكينة (3 أوراق)', async () => machineReport(m, from, days, list)) : '', list.length ? button(isWeek ? 'إقرار الأسبوع' : 'إقرار الفترة', async () => printReceipt(list.filter(e => e.stage === 8), `${mname(m)} — ${isWeek ? 'أسبوع' : 'فترة'} ${from} إلى ${to}`), 'alt') : '');
+    return [mname(m), ...(showDays ? days.map(d => { const x = list.filter(e => e.date === d); return x.length ? sum(x, e => e.produced - e.rejected).toLocaleString('en-US') : '—'; }) : []), money(sum(list, e => e.net)), money(sum(list.filter(e => e.stage === 8), e => e.net)), action];
   });
-  return el('section', {}, el('h2', {}, 'متابعة الأسبوع'), field('أي تاريخ من الأسبوع', picker), el('p', {}, `من الأربعاء ${from} إلى الثلاثاء ${days[6]} — الصرف الخميس ${addDays(from, 8)}`), table(['الماكينة', ...days.map(d => d.slice(5)), 'القيمة', 'المعتمد', ''], rows));
+  const presets = [['الأسبوع الحالي', w0, addDays(w0, 6)], ['الأسبوع الماضي', addDays(w0, -7), addDays(w0, -1)], ['آخر 14 يوم', addDays(today(), -13), today()]];
+  return el('section', {}, el('h2', {}, 'متابعة الأسبوع / الفترة'), el('div', { class: 'row' }, field('من تاريخ', pf), field('إلى تاريخ', pt)), el('div', { class: 'db-presets' }, presets.map(([t, f, e]) => el('button', { class: from === f && to === e ? 'on' : '', onclick: () => setRange(f, e) }, t))), el('p', {}, isWeek ? `من الأربعاء ${from} إلى الثلاثاء ${to} — الصرف الخميس ${addDays(from, 8)}` : `فترة مخصصة: من ${from} إلى ${to} (${days.length} يوم). الصرف والإقرار الأسبوعي يتمان من الأسبوع الكامل (أربعاء إلى ثلاثاء).`), table(['الماكينة', ...(showDays ? days.map(d => d.slice(5)) : []), 'القيمة', 'المعتمد', ''], rows));
 }
 
 function printArea(...pages) {
