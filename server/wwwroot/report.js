@@ -91,7 +91,7 @@ function machineReport(m, from, days, list) {
   ]);
 
   // ---- page 2: weekly account statement
-  const status = e => (e.stage === 8 ? (e.payout ? 'تم الصرف' : 'معتمد') : 'قيد الاعتماد');
+  const status = e => (e.stage === 8 ? (e.payout ? 'تم الصرف' : e.adminApproved ? 'معتمد (مدير النظام)' : 'معتمد') : 'قيد الاعتماد');
   const rows = list.slice().sort((a, b) => a.date.localeCompare(b.date)).map(e => [
     rpDate(e.date), e.product + (e.kind ? ' — ' + e.kind : ''), e.version >= 2 ? stageName(e.stageId) : '—',
     e.version >= 2 ? `${rpInt(e.grade1)} × ${money(e.price1)}` : `${rpInt(rpG1(e))} × ${money(e.price)}`, e.version >= 2 ? `${rpInt(e.grade2)} × ${money(e.price2)}` : '—',
@@ -116,7 +116,7 @@ function machineReport(m, from, days, list) {
   for (const e of approved) for (const s of e.shares) { const w = rec.get(s.name) ?? { amount: 0, ins: 0 }; w.amount += Math.round(s.amount * 100); w.ins += Math.round(s.insurance * 100); rec.set(s.name, w); }
   const rrows = [...rec].map(([n, w]) => [n, money(w.ins / 100), money(w.amount / 100), '', '']);
   const p3 = rpPage(3, 3, badge, 'إقرار استلام وصرف مستحقات الإنتاج', sub, [
-    rpInfo([['أسطى الماكينة', masters], ['الماكينة / القسم', `${mname(m)} — ${dept}`], ['الأسبوع', week], ['كشوف الإقرار', `${approved.length} معتمد من ${list.length}`]]),
+    rpInfo([['أسطى الماكينة', masters], ['الماكينة / القسم', `${mname(m)} — ${dept}`], ['الأسبوع', week], ['كشوف الإقرار', `${approved.length} معتمد من ${list.length}` + (approved.some(e => e.adminApproved) ? ` (منها ${approved.filter(e => e.adminApproved).length} باعتماد مدير النظام)` : '')]]),
     approved.length < list.length ? el('div', { class: 'rp-warn' }, `تنبيه: ${list.length - approved.length} كشف لم يُعتمد نهائياً بعد، والإقرار أدناه يشمل الكشوف المعتمدة فقط.`) : null,
     el('div', { class: 'rp-grid4' }, rpStat('قيمة الكشوف المعتمدة', money(ok.gross) + ' ج.م'), rpStat('الخصومات', money(ok.pd + ok.od) + ' ج.م'), rpStat('التأمينات', money(ok.ins) + ' ج.م'), rpStat('صافي المبلغ المستلم', money(ok.net) + ' ج.م', 'يُصرف يوم الخميس', 'rp-net')),
     rpTitle('إقرار'),

@@ -172,6 +172,17 @@ check("negative deduction rejected", admin.call("entries", {**dd, "product": "x1
 check("deduction larger than value rejected", admin.call("entries", {**dd, "product": "x2", "otherDeduction": 99999})[0] == 400)
 check("insurance larger than share rejected", admin.call("entries", {**dd, "product": "x3", "workers": [{"name": "أحمد", "percent": 100, "insurance": 99999}]})[0] == 400)
 check("three decimals rejected", admin.call("entries", {**dd, "product": "x4", "otherDeduction": 1.234})[0] == 400)
+# edit history is readable Arabic before -> after
+h = admin.call(f"entries/{aid}/history")[1]; ed = [x for x in h if x["action"] == "edited"][-1]
+check("edit log shows before -> after in Arabic", "درجة أولى: 900 ← 700" in ed["detail"] and ed["actor"] == "admin" and "{" not in ed["detail"], ed)
+# administrator override: final approval skipping all stages
+check("recorder cannot use admin approval", users["rec"].call(f"entries/{did}/admin-approve", {"reason": "x"})[0] == 403)
+check("admin approves skipping every stage", admin.call(f"entries/{did}/admin-approve", {"reason": "تعطل النظام"})[0] == 200)
+e = [x for x in admin.call("entries")[1] if x["id"] == did][0]
+check("entry final, flagged and named", e["stage"] == 8 and e["adminApproved"] and e["adminApprovedBy"] == "admin" and "مدير النظام" in e["stageName"] and "مشرف التسجيل" in e["adminSkipped"], e)
+check("admin approval twice rejected", admin.call(f"entries/{did}/admin-approve", {})[0] == 409)
+check("admin approval logged", any(x["action"] == "admin-approved" and "تعطل النظام" in x["detail"] for x in admin.call(f"entries/{did}/history")[1]))
+check("admin still cannot use the normal approve", admin.call(f"entries/{did}/approve/8", {})[0] in (403, 409))
 # lockout
 lk = C(); [lk.call("login", {"name": "master", "password": "bad"}) for _ in range(5)]
 check("account lockout", C().call("login", {"name": "master", "password": PW})[0] == 429)

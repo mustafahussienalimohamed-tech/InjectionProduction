@@ -55,7 +55,8 @@ public static class Api
         {
             e.Id, e.Machine, e.Date, e.Product, e.Kind, e.Version, e.Master, e.StageId, e.Grade1, e.Grade2, e.Price1, e.Price2, e.Peeling, e.Repair, e.Hours, e.PeelingDeduction, e.OtherDeduction, e.OtherNote, e.Deductions, e.Insurance, e.Net, e.Shift, e.Produced, e.Rejected, e.Price, e.Value, e.Notes, e.Stage, e.Void, e.Emergency, e.Payout, e.ProofId, e.Changes,
             Pending = e.Pending(),
-            StageName = e.Void ? "ملغى" : Roles.StageName(e.Stage),
+            StageName = e.StageText,
+            e.AdminApproved, e.AdminApprovedBy, e.AdminApprovedUtc, e.AdminSkipped, e.AdminReason,
             Shares = e.Shares()
         };
         static string Text(string? s, int max, string what, bool required = true)
@@ -69,6 +70,25 @@ public static class Api
             if (produced < 0 || produced > 1_000_000 || rejected < 0 || rejected > produced
                 || produced != decimal.Truncate(produced) || rejected != decimal.Truncate(rejected))
                 throw new ApiError("راجع الكميات: أعداد صحيحة بالجوز والمرفوض لا يزيد عن المنتج");
+        }
+        // Arabic, human-readable snapshot of an entry used to log exactly what an edit changed.
+        Dictionary<string, string> Snap(Database db, Entry e)
+        {
+            string N(decimal v) => v.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            return new()
+            {
+                ["الماكينة"] = db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Name ?? e.Machine.ToString(),
+                ["التاريخ"] = e.Date.ToString("yyyy-MM-dd"), ["اسم أسطى الماكينة"] = e.Master, ["الارتكل"] = e.Product, ["النوع"] = e.Kind,
+                ["المرحلة"] = db.Stages.FirstOrDefault(s => s.Id == e.StageId)?.Name ?? "",
+                ["درجة أولى"] = N(e.Grade1), ["درجة ثانية"] = N(e.Grade2), ["تسليخ"] = N(e.Peeling), ["تصليح"] = N(e.Repair), ["ساعات العمل"] = N(e.Hours),
+                ["تسليخ غير مسموح به (خصم)"] = N(e.PeelingDeduction), ["خصومات أخرى"] = N(e.OtherDeduction), ["بيان الخصومات الأخرى"] = e.OtherNote, ["ملاحظات"] = e.Notes,
+                ["العاملون"] = string.Join("، ", e.Workers.Select(w => $"{w.Name} {N(w.Percent)}%" + (w.Insurance > 0 ? $" (تأمينات {N(w.Insurance)})" : ""))),
+            };
+        }
+        static string Diff(Dictionary<string, string> before, Dictionary<string, string> after)
+        {
+            var lines = after.Where(kv => before[kv.Key] != kv.Value).Select(kv => $"{kv.Key}: {(before[kv.Key] is { Length: > 0 } b ? b : "فارغ")} ← {(kv.Value.Length > 0 ? kv.Value : "فارغ")}").ToList();
+            return lines.Count == 0 ? "حُفظ بدون أي تغيير في البيانات" : string.Join("\n", lines);
         }
         void Fill(Database db, Entry e, EntryInput n)
         {
@@ -248,7 +268,7 @@ public static class Api
             var e = new Entry { Emergency = me.Role == Roles.Admin };
             Fill(db, e, n);
             db.Entries.Add(e);
-            Store.Log(db, me.Name, "created", e.Id, e.Emergency ? "إدخال طارئ بواسطة المدير" : "");
+            Store.Log(db, me.Name, "created", e.Id, (e.Emergency ? "إدخال طارئ بواسطة المدير\n" : "") + string.Join(" | ", Snap(db, e).Where(kv => kv.Value.Length > 0 && kv.Key is "الماكينة" or "الارتكل" or "المرحلة" or "درجة أولى" or "درجة ثانية").Select(kv => $"{kv.Key}: {kv.Value}")) + $" | صافي الكشف: {e.Net:N2}");
             return Results.Ok(new { e.Id });
         }));
         // Only a draft (not yet approved by the recorder, or returned to them) can be edited.
@@ -258,9 +278,9 @@ public static class Api
             var e = Active(db, me, id);
             if (e.Stage != Roles.Recorder) throw new ApiError("لا يمكن تعديل كشف بعد اعتماد التسجيل", 409);
             if (!me.Sees(n.Machine)) throw new ApiError("الماكينة غير مخصصة لك", 403);
-            var before = JsonSerializer.Serialize(new { e.Machine, e.Date, e.Master, e.Product, e.Kind, e.StageId, e.Grade1, e.Grade2, e.Peeling, e.Repair, e.Hours, e.Produced, e.Rejected, e.Workers });
+            var before = Snap(db, e);
             Fill(db, e, n);
-            Store.Log(db, me.Name, "edited", e.Id, before);
+            Store.Log(db, me.Name, "edited", e.Id, Diff(before, Snap(db, e)));
             return Results.Ok();
         }));
         api.MapPost("/entries/{id}/void", (string id, Note n, HttpContext c) => store.Write(db =>
@@ -283,6 +303,22 @@ public static class Api
             if (e.Stage == Roles.Costing && e.Pending() is not null) throw new ApiError("يجب البت في طلب التعديل المعلق أولاً", 409);
             Store.Log(db, me.Name, "approved", e.Id, Roles.Names[e.Stage]);
             e.Stage++;
+            return Results.Ok();
+        }));
+        // Emergency override: the administrator gives the final approval and skips every remaining stage. Recorded in the entry and the audit log.
+        api.MapPost("/entries/{id}/admin-approve", (string id, Note n, HttpContext c) => store.Write(db =>
+        {
+            var me = Require(db, c, Roles.Admin);
+            var e = Active(db, me, id);
+            if (e.Stage >= Roles.Final) throw new ApiError("الكشف معتمد نهائياً بالفعل", 409);
+            var reason = Text(n.Reason, 500, "سبب الاعتماد", false);
+            var skipped = string.Join("، ", Enumerable.Range(e.Stage, Roles.Final - e.Stage).Select(s => Roles.Names[s]));
+            var cancelled = false;
+            if (e.Pending() is { } p) { p.Status = "cancelled"; p.Decider = me.Name; p.DecisionUtc = DateTime.UtcNow; p.DecisionReason = "أُلغي باعتماد مدير النظام"; cancelled = true; }
+            e.AdminApproved = true; e.AdminApprovedBy = me.Name; e.AdminApprovedUtc = DateTime.UtcNow; e.AdminSkipped = skipped; e.AdminReason = reason;
+            var from = Roles.StageName(e.Stage);
+            e.Stage = Roles.Final;
+            Store.Log(db, me.Name, "admin-approved", e.Id, $"اعتماد نهائي من مدير النظام ({me.Name}) وتخطي الاعتمادات: {skipped}\nكان الكشف: {from}" + (cancelled ? "\nأُلغي طلب تعديل كان معلقاً" : "") + (reason.Length > 0 ? "\nالسبب: " + reason : ""));
             return Results.Ok();
         }));
         api.MapPost("/entries/{id}/return", (string id, Note n, HttpContext c) => store.Write(db =>
@@ -408,7 +444,7 @@ public static class Api
             Row("القسم", "الماكينة", "التاريخ", "الأسطى", "الارتكل", "النوع", "المرحلة", "درجة أولى", "درجة ثانية", "تسليخ", "تصليح", "ساعات العمل", "العامل", "النسبة", "تأمينات العامل", "المستحق بعد الخصم", "قيمة الكشف", "تسليخ غير مسموح به", "خصومات أخرى", "صافي الكشف", "المرحلة", "الصرف");
             foreach (var e in db.Entries.Where(e => !e.Void && me.Sees(e.Machine) && e.Date >= from && e.Date <= to && (machine is null or 0 || e.Machine == machine)).OrderBy(e => e.Date))
                 foreach (var s in e.Shares())
-                    Row(db.Departments.FirstOrDefault(d => d.Id == db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Department)?.Name, db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Name, e.Date.ToString("yyyy-MM-dd"), e.Master, e.Product, e.Kind, db.Stages.FirstOrDefault(x => x.Id == e.StageId)?.Name, e.Version >= 2 ? e.Grade1 : e.Produced - e.Rejected, e.Version >= 2 ? e.Grade2 : "", e.Version >= 2 ? e.Peeling : "", e.Version >= 2 ? e.Repair : "", e.Version >= 2 ? e.Hours : "", s.Name, s.Percent, s.Insurance, s.Amount, e.Value, e.PeelingDeduction, e.OtherDeduction, e.Net, Roles.StageName(e.Stage),
+                    Row(db.Departments.FirstOrDefault(d => d.Id == db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Department)?.Name, db.Machines.FirstOrDefault(m => m.Id == e.Machine)?.Name, e.Date.ToString("yyyy-MM-dd"), e.Master, e.Product, e.Kind, db.Stages.FirstOrDefault(x => x.Id == e.StageId)?.Name, e.Version >= 2 ? e.Grade1 : e.Produced - e.Rejected, e.Version >= 2 ? e.Grade2 : "", e.Version >= 2 ? e.Peeling : "", e.Version >= 2 ? e.Repair : "", e.Version >= 2 ? e.Hours : "", s.Name, s.Percent, s.Insurance, s.Amount, e.Value, e.PeelingDeduction, e.OtherDeduction, e.Net, e.StageText,
                         e.Payout == PayStatus.Paid ? "صرف للأسطى" : e.Payout == PayStatus.Distributed ? "تم التوزيع" : "");
             var bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray();
             return Results.File(bytes, "text/csv; charset=utf-8", $"report-{from:yyyy-MM-dd}-{to:yyyy-MM-dd}.csv");

@@ -1,7 +1,20 @@
 'use strict';
 const ROLES = ['مدير النظام', 'مشرف التسجيل', 'أسطى الماكينة', 'مهندس الإنتاج', 'التكاليف', 'رئيس المرتبات', 'مدير الموارد البشرية', 'المراجعة الداخلية'];
 const SHIFTS = ['الأولى', 'الثانية', 'الثالثة'];
-const ACTIONS = { created: 'إنشاء', edited: 'تعديل', voided: 'إلغاء', approved: 'اعتماد', returned: 'إرجاع', proposed: 'طلب تعديل', 'proposal-accepted': 'قبول التعديل', 'proposal-rejected': 'رفض التعديل', paid: 'صرف', distributed: 'إثبات توزيع', imported: 'استيراد', 'user-saved': 'حفظ مستخدم', 'prices-changed': 'تغيير الأسعار', 'password-changed': 'تغيير كلمة المرور', 'admin-created': 'إنشاء المدير' };
+const ACTIONS = { created: 'إنشاء', edited: 'تعديل', voided: 'إلغاء', approved: 'اعتماد', 'admin-approved': 'اعتماد من مدير النظام', returned: 'إرجاع', proposed: 'طلب تعديل', 'proposal-accepted': 'قبول التعديل', 'proposal-rejected': 'رفض التعديل', paid: 'صرف', distributed: 'إثبات توزيع', imported: 'استيراد', 'user-saved': 'حفظ مستخدم', 'prices-changed': 'تغيير الأسعار', 'password-changed': 'تغيير كلمة المرور', 'admin-created': 'إنشاء المدير' };
+const FIELD_AR = { Machine: 'الماكينة', Date: 'التاريخ', Master: 'اسم أسطى الماكينة', Product: 'الارتكل', Kind: 'النوع', StageId: 'المرحلة', Grade1: 'درجة أولى', Grade2: 'درجة ثانية', Peeling: 'تسليخ', Repair: 'تصليح', Hours: 'ساعات العمل', Produced: 'الإنتاج', Rejected: 'الهالك', Workers: 'العاملون' };
+// Old audit rows stored the values before an edit as raw JSON; show them in Arabic. New rows are already readable text.
+function detailText(a) {
+  if (a.action === 'edited' && a.detail.startsWith('{')) {
+    try {
+      const o = JSON.parse(a.detail);
+      const val = (k, v) => k === 'Workers' ? v.map(w => `${w.Name} ${w.Percent}%`).join('، ') : k === 'StageId' ? stageName(v) : k === 'Machine' ? mname(v) : v;
+      return 'سجل قديم، القيم قبل التعديل:\n' + Object.entries(o).filter(([k]) => k in FIELD_AR && !['Produced', 'Rejected'].includes(k)).map(([k, v]) => `${FIELD_AR[k]}: ${val(k, v)}`).join('\n');
+    } catch { }
+  }
+  return a.detail;
+}
+const historyTable = rows => table(['الوقت', 'المستخدم', 'الإجراء', 'التفاصيل'], rows.map(a => [el('span', { class: 'nowrap' }, new Date(a.utc).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' })), a.actor, ACTIONS[a.action] ?? a.action, el('div', { class: 'detail' }, detailText(a))]));
 const $ = id => document.getElementById(id);
 let me = null, catalog = { departments: [], machines: [], stages: [] }, entries = [], page = 'dashboard', editing = null;
 
@@ -166,6 +179,10 @@ function entryCard(e) {
   const url = 'entries/' + e.id;
   if (!e.void) {
     if (e.stage === me.role) add(me.role === 1 ? 'إرسال للاعتماد' : 'اعتماد', async () => { if (await ask('تأكيد الاعتماد', el('p', {}, `${e.product} — ${mname(e.machine)} — ${money(e.value)} جنيه`))) await act(`${url}/approve/${e.stage}`, {}, 'تم الاعتماد'); });
+    if (me.role === 0 && e.stage < 8 && !e.void) add('اعتماد نهائي من مدير النظام', async () => {
+      const reason = el('textarea', { maxLength: 500 });
+      if (await ask('اعتماد نهائي من مدير النظام', el('p', {}, `سيُعتمد الكشف نهائياً مباشرة (${e.stageName}) ويتخطى كل الاعتمادات المتبقية، ويُسجَّل باسمك وبالوقت.${e.pending ? ' وسيُلغى طلب التعديل المعلق.' : ''}`), field('السبب (اختياري)', reason))) await act(`${url}/admin-approve`, { reason: reason.value }, 'تم الاعتماد النهائي من مدير النظام');
+    }, 'danger');
     if ((me.role === 1 || me.role === 0) && e.stage === 1) {
       add('تعديل', async () => { editing = e; page = 'entry'; render(); }, 'alt');
       add('إلغاء الكشف', async () => { const r = await askReason('إلغاء الكشف'); if (r !== null) await act(`${url}/void`, { reason: r }, 'تم الإلغاء'); }, 'danger');
@@ -186,7 +203,7 @@ function entryCard(e) {
   }
   if (!e.void) add('طباعة كشف للتوقيع اليدوي', async () => printSheet(e), 'alt');
   add('طباعة الإقرار', async () => printReceipt([e], `${mname(e.machine)} — ${e.date} — ${e.product}`), 'alt');
-  add('السجل', async () => { const h = await api(url + '/history'); await ask('سجل الكشف', table(['الوقت', 'المستخدم', 'الإجراء', 'التفاصيل'], h.map(a => [new Date(a.utc).toLocaleString('ar-EG'), a.actor, ACTIONS[a.action] ?? a.action, a.detail]))); }, 'alt');
+  add('السجل', async () => { const h = await api(url + '/history'); await ask('سجل الكشف', historyTable(h)); }, 'alt');
 
   const files = [...e.changes.filter(c => c.attachmentId).map(c => [c.attachmentId, 'مذكرة التعديل']), e.proofId && [e.proofId, 'كشف التوزيع الموقع']].filter(Boolean);
   return el('div', { class: 'card' + (needsMe(e) ? ' mine' : '') + (e.void ? ' void' : '') },
@@ -197,6 +214,7 @@ function entryCard(e) {
     (e.deductions > 0 || e.insurance > 0) && el('div', {}, `خصومات: تسليخ غير مسموح به ${money(e.peelingDeduction)} | أخرى ${money(e.otherDeduction)}${e.otherNote ? ' (' + e.otherNote + ')' : ''} | تأمينات ${money(e.insurance)} ← الصافي ${money(e.net)} جنيه`),
     e.version >= 2 && el('div', {}, `الأسطى: ${e.master} | تسليخ ${e.peeling} | تصليح ${e.repair} | ساعات العمل ${e.hours}`),
     el('div', {}, e.shares.map(s => `${s.name} ${s.percent}%: ${money(s.amount)}${s.insurance ? ' (بعد تأمينات ' + money(s.insurance) + ')' : ''}`).join(' | ')),
+    e.adminApproved && el('div', { class: 'rp-admin' }, `اعتمد مدير النظام (${e.adminApprovedBy}) هذا الكشف نهائياً في ${new Date(e.adminApprovedUtc).toLocaleString('ar-EG')} وتخطى: ${e.adminSkipped}${e.adminReason ? ' — السبب: ' + e.adminReason : ''}`),
     e.notes && el('div', {}, 'ملاحظات: ' + e.notes),
     e.pending && el('p', {}, e.version >= 2
       ? `طلب معلق من ${e.pending.actor}: درجة أولى ${e.pending.oldGrade1} ← ${e.pending.newGrade1}، درجة تانية ${e.pending.oldGrade2} ← ${e.pending.newGrade2} — ${e.pending.reason}`
@@ -307,7 +325,7 @@ function admin() {
 
 function auditView() {
   const box = el('section', {}, el('h2', {}, 'سجل المراجعة'));
-  run(async () => { const a = await api('audit'); box.append(el('p', {}, a.intact ? 'سلسلة السجل سليمة' : 'تحذير: تم العبث بالسجل'), table(['الوقت', 'المستخدم', 'الإجراء', 'التفاصيل'], a.events.map(x => [new Date(x.utc).toLocaleString('ar-EG'), x.actor, ACTIONS[x.action] ?? x.action, x.detail]))); });
+  run(async () => { const a = await api('audit'); box.append(el('p', {}, a.intact ? 'سلسلة السجل سليمة' : 'تحذير: تم العبث بالسجل'), historyTable(a.events)); });
   return box;
 }
 
