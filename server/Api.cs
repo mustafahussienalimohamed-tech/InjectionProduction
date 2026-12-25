@@ -450,6 +450,95 @@ public static class Api
             return Results.File(bytes, "text/csv; charset=utf-8", $"report-{from:yyyy-MM-dd}-{to:yyyy-MM-dd}.csv");
         }));
 
+        // ---- backup / restore / Excel bulk entry (administrator only)
+        api.MapGet("/backup", (HttpContext c) =>
+        {
+            store.Write(db => { Store.Log(db, Require(db, c, Roles.Admin).Name, "backup", null, "تنزيل نسخة احتياطية"); return 0; });
+            return Results.File(store.BackupZip(), "application/zip", $"injection-backup-{DateTime.Now:yyyyMMdd-HHmm}.zip");
+        });
+        api.MapPost("/restore", async (HttpContext c) =>
+        {
+            var me = store.Read(db => Require(db, c, Roles.Admin).Name);
+            if (c.Request.ContentLength is null or 0 or > 150_000_000) throw new ApiError("حجم الملف غير مقبول");
+            c.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>()!.MaxRequestBodySize = 150_000_000;
+            using var ms = new MemoryStream(); await c.Request.Body.CopyToAsync(ms);
+            var count = store.Restore(ms.ToArray(), me);
+            return Results.Ok(new { count });
+        });
+        api.MapGet("/entries/template.xlsx", (HttpContext c) => store.Read(db =>
+        {
+            Require(db, c, Roles.Admin);
+            return Results.File(ExcelEntries.Template(db), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "production-entry-template.xlsx");
+        }));
+        api.MapPost("/import/excel", async (string? mode, HttpContext c) =>
+        {
+            store.Read(db => Require(db, c, Roles.Admin));
+            if (c.Request.ContentLength is null or 0 or > 10_000_000) throw new ApiError("حجم ملف Excel غير مقبول (حتى 10 ميجابايت)");
+            using var ms = new MemoryStream(); await c.Request.Body.CopyToAsync(ms);
+            var bytes = ms.ToArray();
+            if (!bytes.AsSpan().StartsWith("PK"u8)) throw new ApiError("الملف ليس بصيغة Excel الحديثة (.xlsx)");
+            mode ??= "approved_paid";
+            if (mode is not ("draft" or "approved_paid" or "approved_unpaid")) throw new ApiError("حالة الاستيراد غير معروفة");
+            List<(int Row, Dictionary<string, Xlsx.Cell> Cells)> rows;
+            try { rows = ExcelEntries.Read(bytes); }
+            catch (Exception ex) when (ex is InvalidDataException or System.Xml.XmlException or KeyNotFoundException or InvalidOperationException) { throw new ApiError("تعذر قراءة ملف Excel. احفظه بصيغة .xlsx من القالب وأعد المحاولة"); }
+            return store.Write(db =>
+            {
+                var me = Require(db, c, Roles.Admin);
+                var errors = new List<string>(); var added = 0;
+                foreach (var (row, x) in rows)
+                {
+                    try
+                    {
+                        string S(string h) => x.TryGetValue(h, out var cell) ? cell.Text : "";
+                        decimal N(string h) => ExcelEntries.Number(x, h) ?? 0;
+                        var machineName = S("الماكينة"); var dept = S("القسم (اختياري)");
+                        var found = db.Machines.Where(m => m.Name == machineName && (dept == "" || db.Departments.FirstOrDefault(d => d.Id == m.Department)?.Name == dept)).ToList();
+                        if (found.Count == 0) throw new ApiError($"الماكينة «{machineName}» غير موجودة (راجع ورقة القوائم)");
+                        if (found.Count > 1) throw new ApiError($"اسم الماكينة «{machineName}» مكرر في أكثر من قسم، اكتب القسم");
+                        var machine = found[0];
+                        var stage = db.Stages.FirstOrDefault(st => st.Department == machine.Department && st.Name == S("المرحلة") && st.Active)
+                            ?? throw new ApiError($"المرحلة «{S("المرحلة")}» غير موجودة في قسم هذه الماكينة");
+                        var pct = new List<(string Name, decimal Percent, decimal Ins)>();
+                        for (var i = 1; i <= ExcelEntries.MaxWorkers; i++)
+                        {
+                            var name = S($"عامل {i}");
+                            var p = ExcelEntries.Number(x, $"نسبة {i} %"); var ins = N($"تأمينات {i}");
+                            if (name == "" && p is null && ins == 0) continue;
+                            if (name == "") throw new ApiError($"اكتب اسم العامل {i}");
+                            pct.Add((name, p ?? 0, ins));
+                        }
+                        if (pct.Count == 1 && pct[0].Percent == 0) pct[0] = (pct[0].Name, 100, pct[0].Ins);
+                        if (pct.Count > 0 && pct.Sum(w => w.Percent) is > 0 and <= 1.0001m) pct = pct.Select(w => (w.Name, w.Percent * 100, w.Ins)).ToList(); // cells formatted as percentages hold 0.4 for 40%
+                        var master = S("أسطى الماكينة");
+                        var workers = pct.Count == 0 ? new List<Worker> { new(master, 100) } : pct.Select(w => new Worker(w.Name, w.Percent, w.Ins)).ToList();
+                        var input = new EntryInput(machine.Id, ExcelEntries.Date(x), S("الارتكل"), null, 0, 0, workers, S("ملاحظات"), S("النوع"), master, stage.Id,
+                            N("درجة أولى"), N("درجة ثانية"), N("تسليخ"), N("تصليح"), N("ساعات العمل"), N("تسليخ غير مسموح به (خصم)"), N("خصومات أخرى"), S("بيان الخصومات الأخرى"));
+                        var e = new Entry();
+                        Fill(db, e, input);
+                        var p1 = ExcelEntries.Number(x, "سعر الدرجة الأولى (اختياري)"); var p2 = ExcelEntries.Number(x, "سعر الدرجة الثانية (اختياري)");
+                        if (p1 is not null && (p1 <= 0 || p1 > 100_000) || p2 is not null && (p2 < 0 || p2 > 100_000)) throw new ApiError("راجع سعر الدرجة (الأولى أكبر من صفر)");
+                        if (p1 is not null) e.Price1 = p1.Value;
+                        if (p2 is not null) e.Price2 = p2.Value;
+                        CheckNet(e);
+                        if (mode != "draft")
+                        {
+                            e.Stage = Roles.Final; e.AdminApproved = true; e.AdminApprovedBy = me.Name; e.AdminApprovedUtc = DateTime.UtcNow;
+                            e.AdminSkipped = "كل مراحل الاعتماد (كشف مستورد من Excel)"; e.AdminReason = "استيراد من ملف Excel";
+                            if (mode == "approved_paid") e.Payout = PayStatus.Distributed;
+                        }
+                        db.Entries.Add(e); added++;
+                        Store.Log(db, me.Name, "created", e.Id, $"استيراد من ملف Excel (الصف {row}) — " + (mode == "draft" ? "مسودة" : mode == "approved_paid" ? "معتمد ومصروف" : "معتمد بانتظار الصرف") + $" | صافي الكشف: {e.Net:N2}");
+                    }
+                    catch (ApiError ex) { errors.Add($"الصف {row}: {ex.Message}"); }
+                }
+                if (errors.Count > 0)
+                    throw new ApiError("لم يُستورد أي شيء. صحح الأخطاء التالية ثم أعد رفع الملف:\n" + string.Join("\n", errors.Take(30)) + (errors.Count > 30 ? $"\n... و{errors.Count - 30} خطأ آخر" : ""));
+                Store.Log(db, me.Name, "excel-imported", null, $"{added} كشف من ملف Excel");
+                return Results.Ok(new { added });
+            });
+        });
+
         // One-time migration of the old Windows program's data.json.
         api.MapPost("/import/windows", (JsonElement old, HttpContext c) => store.Write(db =>
         {

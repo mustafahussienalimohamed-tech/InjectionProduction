@@ -18,6 +18,14 @@ class C:
             t = e.read(); 
             try: return e.code, json.loads(t)
             except Exception: return e.code, t
+def raw(client, path, data, method="POST"):
+    rq = urllib.request.Request(BASE + "/api/" + path, data=data, headers={"X-App": "1", "Content-Type": "application/octet-stream"}, method=method)
+    try:
+        r = client.o.open(rq); t = r.read(); return r.status, (json.loads(t) if t and r.headers.get_content_type() == "application/json" else t)
+    except urllib.error.HTTPError as e:
+        t = e.read()
+        try: return e.code, json.loads(t)
+        except Exception: return e.code, t
 PW = "Password-12345"
 admin = C(); check("admin login", admin.call("login", {"name": "admin", "password": ADMIN_PW})[0] == 200)
 check("wrong password 401", C().call("login", {"name": "admin", "password": "x"})[0] == 401)
@@ -183,6 +191,49 @@ check("entry final, flagged and named", e["stage"] == 8 and e["adminApproved"] a
 check("admin approval twice rejected", admin.call(f"entries/{did}/admin-approve", {})[0] == 409)
 check("admin approval logged", any(x["action"] == "admin-approved" and "تعطل النظام" in x["detail"] for x in admin.call(f"entries/{did}/history")[1]))
 check("admin still cannot use the normal approve", admin.call(f"entries/{did}/approve/8", {})[0] in (403, 409))
+# Excel template, bulk import, backup and restore
+import io, openpyxl
+s_, tpl = admin.call("entries/template.xlsx"); check("template downloads as xlsx", s_ == 200 and tpl[:2] == b"PK")
+check("recorder cannot download template", users["rec"].call("entries/template.xlsx")[0] == 403)
+wb = openpyxl.load_workbook(io.BytesIO(tpl)); ws = wb["الكشوف"]; hdr = [c.value for c in ws[1]]
+check("template has the agreed columns", hdr[:3] == ["التاريخ", "القسم (اختياري)", "الماكينة"] and "عامل 5" in hdr and "ملاحظات" in hdr, hdr)
+check("lists sheet names machines and stages", any(r[4] == "رجالي" for r in wb["القوائم"].iter_rows(values_only=True)))
+def xl(rows):
+    w = openpyxl.load_workbook(io.BytesIO(tpl)); sh = w["الكشوف"]
+    for r in rows:
+        sh.append([r.get(h) for h in hdr])
+    b = io.BytesIO(); w.save(b); return b.getvalue()
+day = d - datetime.timedelta(days=14)
+good = [{"التاريخ": day, "الماكينة": "ماكينة 1", "أسطى الماكينة": "سعيد", "الارتكل": "إكسل1", "النوع": "كاوتش", "المرحلة": "رجالي", "درجة أولى": 100, "درجة ثانية": 10, "ساعات العمل": 8,
+        "تسليخ غير مسموح به (خصم)": 20, "عامل 1": "أحمد", "نسبة 1 %": 0.6, "تأمينات 1": 30, "عامل 2": "علي", "نسبة 2 %": 0.4},
+        {"التاريخ": (day + datetime.timedelta(days=1)).strftime("%d/%m/%Y"), "الماكينة": "ماكينة 1", "أسطى الماكينة": "سعيد", "الارتكل": "إكسل2", "النوع": "كاوتش", "المرحلة": "رجالي", "درجة أولى": 50, "ساعات العمل": 6,
+         "سعر الدرجة الأولى (اختياري)": 12}]
+before = len(admin.call("entries")[1])
+s_, r_ = raw(admin, "import/excel?mode=approved_paid", xl(good)); check("excel import ok", s_ == 200 and r_["added"] == 2, r_)
+ents = admin.call("entries")[1]; check("two entries added", len(ents) == before + 2)
+x1 = [e for e in ents if e["product"] == "إكسل1"][0]
+check("numbers computed from excel (100x10 + 10x6 = 1060, net 1010 after 20 deduction and 30 insurance)", x1["value"] == 1060 and x1["net"] == 1010 and x1["stage"] == 8 and x1["adminApproved"] and x1["payout"] == "distributed", x1)
+check("percent cells (0.6/0.4) understood", sorted(round(sh["percent"]) for sh in x1["shares"]) == [40, 60], x1["shares"])
+x2 = [e for e in ents if e["product"] == "إكسل2"][0]
+check("price override + default worker = master", x2["price1"] == 12 and x2["value"] == 600 and [sh["name"] for sh in x2["shares"]] == ["سعيد"] and x2["date"] == str(day + datetime.timedelta(days=1)), x2)
+bad = [{**good[0], "الارتكل": "خطأ1", "الماكينة": "ماكينة 99"}, {**good[0], "الارتكل": "خطأ2", "المرحلة": "غير موجودة"}, {**good[0], "الارتكل": "خطأ3", "درجة أولى": 1.5}, {**good[0], "الارتكل": "سليم"}]
+s_, r_ = raw(admin, "import/excel", xl(bad)); check("bad rows reject the whole file with row numbers", s_ == 400 and "الصف 2" in r_["error"] and "الصف 3" in r_["error"] and "الصف 4" in r_["error"], r_)
+check("nothing imported from rejected file", len(admin.call("entries")[1]) == before + 2)
+check("duplicate of existing entry rejected", raw(admin, "import/excel", xl(good[:1]))[0] == 400)
+check("non-excel file rejected", raw(admin, "import/excel", b"hello")[0] == 400)
+check("recorder cannot import", raw(users["rec"], "import/excel", xl(good))[0] == 403)
+s_, r_ = raw(admin, "import/excel?mode=draft", xl([{**good[0], "الارتكل": "مسودة1"}])); check("draft mode import", s_ == 200)
+check("draft is stage 1", [e for e in admin.call("entries")[1] if e["product"] == "مسودة1"][0]["stage"] == 1)
+check("excel import logged", any(a["action"] == "excel-imported" for a in admin.call("audit")[1]["events"]))
+s_, zipb = admin.call("backup"); check("backup is a zip", s_ == 200 and zipb[:2] == b"PK")
+check("recorder cannot back up", users["rec"].call("backup")[0] == 403)
+n_before = len(admin.call("entries")[1])
+admin.call("entries", {**entry, "date": str(d + datetime.timedelta(days=5)), "product": "بعد النسخة"})
+check("entry added after backup", len(admin.call("entries")[1]) == n_before + 1)
+check("garbage restore rejected", raw(admin, "restore", b"PKnotzip")[0] == 400)
+s_, r_ = raw(admin, "restore", zipb); check("restore ok", s_ == 200 and r_["count"] == n_before, r_)
+admin = C(); check("login again after restore", admin.call("login", {"name": "admin", "password": ADMIN_PW})[0] == 200)
+check("data is back to the backup", len(admin.call("entries")[1]) == n_before and not any(e["product"] == "بعد النسخة" for e in admin.call("entries")[1]))
 # lockout
 lk = C(); [lk.call("login", {"name": "master", "password": "bad"}) for _ in range(5)]
 check("account lockout", C().call("login", {"name": "master", "password": PW})[0] == 429)

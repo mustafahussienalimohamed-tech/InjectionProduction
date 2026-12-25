@@ -28,7 +28,7 @@
   <ItemGroup>
     <!-- The same server code the standalone server uses, so there is one implementation. -->
     <Compile Include="*.cs" />
-    <Compile Include="..\..\server\Models.cs;..\..\server\Store.cs;..\..\server\Api.cs;..\..\server\ServerHost.cs;..\..\server\Catalog.cs" />
+    <Compile Include="..\..\server\Models.cs;..\..\server\Store.cs;..\..\server\Api.cs;..\..\server\ServerHost.cs;..\..\server\Catalog.cs;..\..\server\Xlsx.cs;..\..\server\ExcelEntries.cs" />
     <Content Include="..\..\server\wwwroot\**\*" Link="wwwroot\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

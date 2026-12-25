@@ -75,6 +75,13 @@ async function api(path, body) {
   if (!r.ok) throw Error(data?.error || (r.status === 429 ? 'محاولات كثيرة، انتظر قليلاً' : 'تعذر تنفيذ العملية (' + r.status + ')'));
   return data;
 }
+async function upload(path, file) {
+  const r = await fetch('/api/' + path, { method: 'POST', headers: { 'X-App': '1', 'Content-Type': 'application/octet-stream' }, body: file });
+  const text = await r.text(); let data = null; try { data = text ? JSON.parse(text) : null; } catch { }
+  if (r.status === 401 && path.startsWith('import')) { me = null; render(); throw Error('انتهت الجلسة، سجل الدخول'); }
+  if (!r.ok) throw Error(data?.error || 'تعذر تنفيذ العملية (' + r.status + ')');
+  return data;
+}
 async function run(fn, done) {
   try { await fn(); if (done) toast(done); } catch (e) { toast(e.message, true); }
 }
@@ -298,6 +305,26 @@ function reports() {
   return el('section', {}, el('h2', {}, 'تقارير الإنتاج'), el('div', { class: 'row' }, field('من', from), field('إلى', to), field('الماكينة', machine), button('طباعة / حفظ PDF', async () => printArea(el('div', {}, heading('تقرير الإنتاج'), el('p', {}, `الفترة: ${range.from} إلى ${range.to}`), el('p', {}, total), summary(), el('h2', {}, 'مستحقات العاملين'), workers()))), el('a', { class: 'button', href: `/api/report.csv?from=${range.from}&to=${range.to}&machine=${range.machine}`, download: '' }, 'تصدير CSV')), el('p', {}, el('b', {}, total)), summary(), el('h2', {}, 'مستحقات العاملين'), workers());
 }
 
+function dataTools() {
+  const xl = el('input', { type: 'file', accept: '.xlsx' }), mode = select([['approved_paid', 'معتمدة نهائياً ومصروفة (بيانات قديمة للتقارير فقط)'], ['approved_unpaid', 'معتمدة نهائياً ولم تُصرف بعد (تدخل كشف الصرف)'], ['draft', 'مسودة للمراجعة والاعتماد العادي']]);
+  const zip = el('input', { type: 'file', accept: '.zip' });
+  const showError = async e => { await ask('لم يتم الاستيراد', el('div', { class: 'detail' }, e.message)); };
+  return el('section', {}, el('h2', {}, 'النسخ الاحتياطي وإدخال البيانات من Excel'),
+    el('h3', {}, 'نسخة احتياطية'), el('p', {}, 'ملف واحد فيه كل البيانات والمرفقات. احتفظ به خارج الجهاز (فلاشة أو سحابة). البرنامج أيضاً يحفظ نسخة تلقائية كل يوم، ونسخة قبل كل تشغيل.'),
+    el('div', { class: 'row' }, el('a', { class: 'btn', href: '/api/backup', download: '' }, 'تنزيل نسخة احتياطية الآن'), field('استرجاع من نسخة احتياطية (.zip)', zip),
+      button('استرجاع', async () => {
+        if (!zip.files[0]) throw Error('اختر ملف النسخة الاحتياطية أولاً');
+        if (!await ask('استرجاع نسخة احتياطية', el('p', {}, 'سيتم استبدال كل بيانات البرنامج الحالية بمحتوى النسخة (وتُحفظ نسخة من الحالية قبل الاستبدال). ستحتاج لتسجيل الدخول من جديد.'))) return;
+        const r = await upload('restore', zip.files[0]); me = null; toast(`تم استرجاع ${r.count} كشف. سجل الدخول من جديد.`); render();
+      }, 'danger')),
+    el('h3', {}, 'إدخال الكشوف من ملف Excel'), el('p', {}, 'نزّل القالب، املأ كل كشف في صف (التاريخ، الماكينة، الأسطى، الارتكل، النوع، المرحلة، الدرجات، الساعات، الخصومات، العاملون)، ثم ارفعه ويحسب البرنامج كل الأرقام. لو في خطأ في أي صف لا يُستورد شيء ويظهر لك رقم الصف.'),
+    el('div', { class: 'row' }, el('a', { class: 'btn', href: '/api/entries/template.xlsx', download: '' }, 'تنزيل قالب Excel'), field('حالة الكشوف المستوردة', mode), field('ملف Excel المملوء (.xlsx)', xl),
+      button('رفع واستيراد', async () => {
+        if (!xl.files[0]) throw Error('اختر ملف Excel أولاً');
+        try { const r = await upload('import/excel?mode=' + mode.value, xl.files[0]); xl.value = ''; await reload(); toast(`تم استيراد ${r.added} كشف`); } catch (e) { await showError(e); }
+      })));
+}
+
 function admin() {
   const name = el('input', { maxLength: 50, required: true }), pass = el('input', { type: 'password', autocomplete: 'new-password', minLength: 12 });
   const role = select(ROLES.map((r, i) => [i, r]), 1), disabled = el('input', { type: 'checkbox' });
@@ -315,6 +342,7 @@ function admin() {
   const machTable = table(['الماكينة', 'القسم', 'الحالة', ''], catalog.machines.map(m => [m.name, catalog.departments.find(d => d.id === m.department)?.name, m.active ? 'تعمل' : 'موقوفة', button('تعديل', async () => { mId.v = m.id; mName.value = m.name; mDept.value = m.department; mActive.checked = m.active; mName.closest('form').scrollIntoView({ block: 'center', behavior: 'smooth' }); toast('عدّل البيانات ثم اضغط حفظ'); }, 'alt')]));
   const file = el('input', { type: 'file', accept: '.json' });
   return [
+    dataTools(),
     el('section', {}, el('h2', {}, 'الأقسام'), el('form', { onsubmit: ev => { ev.preventDefault(); run(async () => { await api('departments', { id: dId.v, name: dName.value, unit: dUnit.value, active: dActive.checked }); clear(); await reload(); }, 'تم حفظ القسم'); } }, el('div', { class: 'grid' }, field('اسم القسم (مثل: الطباعة)', dName), field('وحدة القياس (قطعة، جوز، متر...)', dUnit), field('يعمل', dActive)), el('button', {}, 'حفظ القسم')), deptTable),
     el('section', {}, el('h2', {}, 'المراحل وأسعارها'), el('p', {}, 'المرحلة (مثل رجالي، حريمي) لها سعر للدرجة الأولى وسعر للدرجة التانية، والدرجة التالتة هالك ولا تُدفع. تغيير السعر يسري على الكشوف الجديدة فقط.'), el('form', { onsubmit: ev => { ev.preventDefault(); run(async () => { await api('stages', { id: sId.v, name: sName.value, department: +sDept.value, price1: +sP1.value, price2: +sP2.value, active: sActive.checked }); sId.v = null; sName.value = sP1.value = sP2.value = ''; sActive.checked = true; await reload(); }, 'تم حفظ المرحلة'); } }, el('div', { class: 'grid' }, field('اسم المرحلة', sName), field('القسم', sDept), field('سعر الدرجة الأولى (جنيه)', sP1), field('سعر الدرجة التانية (جنيه)', sP2), field('تعمل', sActive)), el('button', {}, 'حفظ المرحلة')), stageTable),
     el('section', {}, el('h2', {}, 'الماكينات'), el('p', {}, 'الماكينة الموقوفة لا تقبل كشوفاً جديدة وتبقى كشوفها القديمة. السعر يتحدد من المراحل (القسم ← المرحلة ← سعر الدرجة الأولى والثانية)، وتختار المرحلة عند إدخال الإنتاج.'), el('form', { onsubmit: ev => { ev.preventDefault(); run(async () => { await api('machines', { id: mId.v, name: mName.value, department: +mDept.value, active: mActive.checked }); clear(); await reload(); }, 'تم حفظ الماكينة'); } }, el('div', { class: 'grid' }, field('اسم الماكينة', mName), field('القسم', mDept), field('تعمل', mActive)), el('button', {}, 'حفظ الماكينة')), machTable),
